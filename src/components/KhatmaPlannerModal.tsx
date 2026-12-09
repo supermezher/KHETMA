@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { X, Sparkles, Check, BookOpen, Clock, AlertCircle } from 'lucide-react';
+import { X, Sparkles, Check, BookOpen, Clock, AlertCircle, Bell } from 'lucide-react';
 import {
   calculateKhatmaPlanMetrics,
   formatLocalDateISO,
@@ -7,6 +7,11 @@ import {
   KhatmaPlan,
 } from '../utils/personalKhatma';
 import { formatLocalizedDigits, useLanguage } from '../utils/i18n';
+import {
+  loadDailyReminderPrefs,
+  sanitizeReminderTimeHHMM,
+  saveDailyReminderPrefs,
+} from '../utils/wirdReminders';
 
 export type { KhatmaPlan };
 
@@ -86,6 +91,8 @@ export const KhatmaPlannerModal: React.FC<KhatmaPlannerModalProps> = ({
   const [targetJuzCount, setTargetJuzCount] = useState<number>(initialPlan?.targetJuzCount || 10);
   const [selectedDays, setSelectedDays] = useState<number>(initialPlan?.targetDays || 30);
   const [availableTime, setAvailableTime] = useState<number>(initialPlan?.availableMinutesPerDay || 30);
+  const [reminderEnabled, setReminderEnabled] = useState<boolean>(() => loadDailyReminderPrefs().enabled);
+  const [reminderTime, setReminderTime] = useState<string>(() => loadDailyReminderPrefs().timeHHMM);
 
   // Sync state whenever modal opens with an existing plan
   useEffect(() => {
@@ -95,6 +102,9 @@ export const KhatmaPlannerModal: React.FC<KhatmaPlannerModalProps> = ({
     setTargetJuzCount(initialPlan?.targetJuzCount || 10);
     setSelectedDays(initialPlan?.targetDays || 30);
     setAvailableTime(initialPlan?.availableMinutesPerDay || 30);
+    const prefs = loadDailyReminderPrefs();
+    setReminderEnabled(prefs.enabled);
+    setReminderTime(prefs.timeHHMM);
   }, [isOpen, initialPlan]);
 
   // Keyboard accessibility: close on Escape
@@ -134,6 +144,13 @@ export const KhatmaPlannerModal: React.FC<KhatmaPlannerModalProps> = ({
       initialPlan && typeof initialPlan.completedPages === 'number'
         ? Math.min(preview.totalPages, Math.max(0, initialPlan.completedPages))
         : 0;
+
+    const currentReminder = loadDailyReminderPrefs();
+    saveDailyReminderPrefs({
+      ...currentReminder,
+      enabled: reminderEnabled,
+      timeHHMM: sanitizeReminderTimeHHMM(reminderTime),
+    });
 
     onApplyPlan({
       targetDays: preview.targetDays,
@@ -447,6 +464,42 @@ export const KhatmaPlannerModal: React.FC<KhatmaPlannerModalProps> = ({
               'The Prophet ﷺ said: “Be moderate and steadfast; know that the most beloved deeds to Allah are those done consistently, even if small.”'
             )}
           </p>
+        </div>
+
+        {/* Optional Daily Reminder Schedule */}
+        <div className="p-3 rounded-xl bg-[#F6EFDD] dark:bg-slate-950/70 border border-[#D4C7AE] dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs text-[#1B1A17] dark:text-[#F6EFDD]">
+            <Bell className="w-4 h-4 text-[#8A6418] dark:text-[#D9B45A] shrink-0" />
+            <div>
+              <span className="font-bold block">{t('تذكير يومي بالورد', 'Daily Wird Reminder')}</span>
+              <span className="text-[11px] text-[#5E584E] dark:text-slate-400">
+                {t('يذكرك بباقي صفحات اليوم ومراجعات الحفظ', 'Reminds you of remaining pages & due Hifz')}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {reminderEnabled && (
+              <input
+                type="time"
+                aria-label={t('وقت التذكير اليومي', 'Daily reminder time')}
+                value={reminderTime}
+                onChange={(e) => setReminderTime(sanitizeReminderTimeHHMM(e.target.value))}
+                className="min-h-[36px] px-2.5 py-1 rounded-lg bg-[#FBF7EE] dark:bg-slate-900 border border-[#D4C7AE] dark:border-slate-700 text-xs font-mono text-[#1B1A17] dark:text-[#F6EFDD] tabular-nums"
+              />
+            )}
+            <button
+              type="button"
+              onClick={() => setReminderEnabled((v) => !v)}
+              className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                reminderEnabled
+                  ? 'bg-[#1F3A6E] border-[#8A6418] dark:border-[#D9B45A] text-white'
+                  : 'bg-[#FBF7EE] dark:bg-slate-900 border-[#D4C7AE] dark:border-slate-700 text-[#5E584E] dark:text-slate-300'
+              }`}
+            >
+              {reminderEnabled ? t('مُفعّل', 'Enabled') : t('تفعيل التذكير', 'Enable')}
+            </button>
+          </div>
         </div>
 
         {/* Actions */}

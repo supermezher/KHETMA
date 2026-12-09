@@ -50,6 +50,7 @@ import {
   SavedBookmarkEntry,
   toggleSurahBookmark,
 } from '../utils/bookmarksStore';
+import { CircularDockItem, CircularGlassDock } from './CircularGlassDock';
 import {
   AUTO_SCROLL_PRESETS,
   DEFAULT_AUTO_SCROLL_SPEED,
@@ -57,10 +58,8 @@ import {
   MIN_AUTO_SCROLL_SPEED,
   appendUniquePageItem,
   clampAutoScrollSpeed,
-  clampCircularMomentumSlots,
   clampMushafFontSize,
   computeAutoScrollPxPerSec,
-  computeCircularDialSlots,
   computeManualHighlightAnchorScrollTop,
   computePinchFontSize,
   computeReciterSyncStepScrollTop,
@@ -80,7 +79,6 @@ import {
   shouldJumpMushafPageForAyah,
   shouldToggleImmersiveTap,
   stepAutoScrollSpeed,
-  wrapCircularIndex,
 } from '../utils/mushafGestures';
 
 export type ReaderTheme = 'parchment' | 'sepia' | 'dark' | 'emerald';
@@ -208,6 +206,7 @@ interface QuranReaderProps {
   onOpenAudioSheet?: () => void;
   isAudioSheetOpen?: boolean;
   savedResumePos?: LastReadingPosition | null;
+  onCustomizeDock?: () => void;
 }
 
 interface AyahSpanProps {
@@ -459,6 +458,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
   onOpenAudioSheet,
   isAudioSheetOpen = false,
   savedResumePos,
+  onCustomizeDock,
 }) => {
   const { lang, dir, toggleLang, t } = useLanguage();
   const resolveSurahTitle = useCallback(
@@ -589,25 +589,6 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
   const inFlightPreloadRef = useRef<Set<number>>(new Set());
   const pendingTopTrimCompensationRef = useRef<number>(0);
 
-  // Circular bottom dock dial state & smooth momentum snap refs
-  const [dialOffset, setDialOffset] = useState<number>(0);
-  const [isDialDragging, setIsDialDragging] = useState<boolean>(false);
-  const dialOffsetRef = useRef<number>(0);
-  const dialTrackRef = useRef<HTMLDivElement | null>(null);
-  const dialAnimFrameRef = useRef<number | null>(null);
-  const suppressDialClickUntilRef = useRef<number>(0);
-  const lastDialWheelRef = useRef<number>(0);
-  const dialDragRef = useRef<{
-    pointerId: number;
-    startX: number;
-    lastX: number;
-    lastTime: number;
-    startOffset: number;
-    slotWidth: number;
-    velocitySlotsPerSec: number;
-    didDrag: boolean;
-  } | null>(null);
-
   // Keep latest audio timing & active ayah in refs for 60fps auto-scroll
   const currentTimeRef = useRef(currentTime);
   const durationRef = useRef(duration);
@@ -660,31 +641,29 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
       lastNavCoordRef.current = nextCoord;
       const matched = surahData.ayahs.find((a) => a.numberInSurah === activeAyahNumber);
       const targetPage = matched?.page || surahData.meta.startPage || 1;
-      if (
-        shouldJumpMushafPageForAyah({
-          readerMode,
-          targetPage,
-          loadedStreamPages: pageStreamRef.current.map((p) => p.pageNumber),
-          isReaderModeChanged,
-        })
-      ) {
-        jumpToMushafPage(targetPage);
-      } else if (readerMode === 'page') {
-        const shouldSkipDomScrollIntoView =
-          !isExplicitNavigation &&
-          followBehavior.shouldSyncReciterScroll &&
-          isSmartScrollActive;
-        if (!shouldSkipDomScrollIntoView) {
-          const key = `${surahData.meta.number}:${activeAyahNumber}`;
-          requestAnimationFrame(() => {
-            const el = ayahRefs.current[key];
-            if (el && (isExplicitNavigation || targetPage !== mushafPageNumberRef.current)) {
-              programmaticSmoothScrollUntilRef.current = performance.now() + 750;
-              el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            }
-          });
+        if (
+          shouldJumpMushafPageForAyah({
+            readerMode,
+            targetPage,
+            loadedStreamPages: pageStreamRef.current.map((p) => p.pageNumber),
+            isReaderModeChanged,
+          })
+        ) {
+          jumpToMushafPage(targetPage);
+        } else if (readerMode === 'page') {
+          const shouldSkipDomScrollIntoView =
+            followBehavior.shouldSyncReciterScroll && isSmartScrollActive;
+          if (!shouldSkipDomScrollIntoView) {
+            const key = `${surahData.meta.number}:${activeAyahNumber}`;
+            requestAnimationFrame(() => {
+              const el = ayahRefs.current[key];
+              if (el && (isExplicitNavigation || targetPage !== mushafPageNumberRef.current)) {
+                programmaticSmoothScrollUntilRef.current = performance.now() + 750;
+                el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              }
+            });
+          }
         }
-      }
     }
   }, [
     readerMode,
@@ -848,9 +827,10 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
     if (comp > 0 && containerRef.current) {
       pendingTopTrimCompensationRef.current = 0;
       const nextTop = Math.max(0, containerRef.current.scrollTop - comp);
+      lastProgrammaticWriteAtRef.current = performance.now();
       containerRef.current.scrollTop = nextTop;
       preciseScrollTop.current = nextTop;
-      lastProgrammaticScrollTopRef.current = nextTop;
+      lastProgrammaticScrollTopRef.current = containerRef.current.scrollTop;
     }
   }, [pageStream]);
 
@@ -989,7 +969,9 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
 
   const preciseScrollTop = useRef<number>(0);
   const lastProgrammaticScrollTopRef = useRef<number>(0);
+  const lastProgrammaticWriteAtRef = useRef<number>(0);
   const programmaticSmoothScrollUntilRef = useRef<number>(0);
+  const reciteButtonSyncPendingRef = useRef<boolean>(false);
   const isTouchActive = useRef<boolean>(false);
   const isManualOverrideRef = useRef<boolean>(false);
   const isEngineActive = isAutoScrolling || (Boolean(isPlayingAudio) && isSmartScrollActive);
@@ -1283,7 +1265,18 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
       return;
     }
 
-    const isDeltaManual = Math.abs(currentTop - lastProgrammaticScrollTopRef.current) > 2.5;
+    const scrollDiff = Math.abs(currentTop - lastProgrammaticScrollTopRef.current);
+    const isProgrammaticSubpixelSettling =
+      !isTouchActive.current &&
+      performance.now() - lastProgrammaticWriteAtRef.current < 45 &&
+      scrollDiff <= 6;
+
+    if (isProgrammaticSubpixelSettling) {
+      lastProgrammaticScrollTopRef.current = currentTop;
+      return;
+    }
+
+    const isDeltaManual = scrollDiff > 2.5;
 
     if (isTouchActive.current || isDeltaManual) {
       preciseScrollTop.current = currentTop;
@@ -1417,17 +1410,25 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
       isManualHighlightActive: Boolean(isManualHighlightModeRef.current || manualHighlightRef.current),
     });
 
-    if (!wasPlaying && nextPlaying && isSmartScrollActive) {
+    if (!wasPlaying && nextPlaying && (isSmartScrollActive || reciteButtonSyncPendingRef.current)) {
       setAutoScrollSpeed(0.5);
     }
-    if (transition.shouldUpdateAutoScroll) {
-      setIsAutoScrolling(transition.nextIsAutoScrolling);
-    }
-    if (transition.nextScrollMode) {
-      setScrollMode(transition.nextScrollMode);
+    if (nextPlaying && reciteButtonSyncPendingRef.current) {
+      reciteButtonSyncPendingRef.current = false;
+      setScrollMode('reciter-sync');
+      setIsAutoScrolling(true);
       setIsAutoScrollPaused(false);
+    } else {
+      if (transition.shouldUpdateAutoScroll) {
+        setIsAutoScrolling(transition.nextIsAutoScrolling);
+      }
+      if (transition.nextScrollMode) {
+        setScrollMode(transition.nextScrollMode);
+        setIsAutoScrollPaused(false);
+      }
     }
     if (wasPlaying && !nextPlaying) {
+      reciteButtonSyncPendingRef.current = false;
       setIsAutoScrollPaused(false);
       setIsPausedAtAyah(false);
       isManualOverrideRef.current = false;
@@ -1553,6 +1554,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
           });
           if (syncStep.shouldScroll) {
             preciseScrollTop.current = syncStep.nextPreciseTop;
+            lastProgrammaticWriteAtRef.current = performance.now();
             container.scrollTop = syncStep.nextPreciseTop;
             lastProgrammaticScrollTopRef.current = container.scrollTop;
             syncVisibleStreamPage();
@@ -1616,6 +1618,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
         }
 
         setIsAdvancingPageUi(false);
+        lastProgrammaticWriteAtRef.current = performance.now();
         container.scrollTop = preciseScrollTop.current;
         lastProgrammaticScrollTopRef.current = container.scrollTop;
         syncVisibleStreamPage();
@@ -2048,16 +2051,8 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
     ? 'bg-[#FBF7EE]/95 border-[#8A6418]/30 text-[#1B1A17] shadow-[0_18px_50px_rgba(31,58,110,0.18)]'
     : 'bg-[#10161F]/95 border-[#D9B45A]/30 text-[#E9E3D3] shadow-[0_20px_54px_rgba(0,0,0,0.65)]';
 
-  const dialItems = useMemo(() => {
-    const items: Array<{
-      id: string;
-      label: string;
-      title: string;
-      isActive: boolean;
-      icon: React.ReactNode;
-      onClick: () => void;
-      onContextMenu?: (e: React.MouseEvent<HTMLButtonElement>) => void;
-    }> = [
+  const dialItems = useMemo<CircularDockItem[]>(() => {
+    const items: CircularDockItem[] = [
       // Wave 1 (First 4 visible beside Recite CTA): Active reading & immediate actions
       {
         id: 'autoscroll',
@@ -2265,172 +2260,6 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
     onOpenTadabburModal,
     onOpenTajweedLegend,
   ]);
-
-  const stopDialAnimation = useCallback(() => {
-    if (dialAnimFrameRef.current !== null) {
-      cancelAnimationFrame(dialAnimFrameRef.current);
-      dialAnimFrameRef.current = null;
-    }
-  }, []);
-
-  useEffect(() => () => stopDialAnimation(), [stopDialAnimation]);
-
-  const animateDialTo = useCallback(
-    (rawTarget: number) => {
-      stopDialAnimation();
-      const target = Math.round(rawTarget);
-      const prefersReducedMotion =
-        typeof window !== 'undefined' &&
-        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-
-      if (prefersReducedMotion) {
-        dialOffsetRef.current = target;
-        setDialOffset(target);
-        return;
-      }
-
-      const startValue = dialOffsetRef.current;
-      const distance = target - startValue;
-      if (Math.abs(distance) < 0.002) {
-        dialOffsetRef.current = target;
-        setDialOffset(target);
-        return;
-      }
-
-      const durationMs = Math.min(300, Math.max(160, Math.abs(distance) * 140));
-      const startTime = performance.now();
-
-      const tick = (now: number) => {
-        const progress = Math.min(1, (now - startTime) / durationMs);
-        const eased = 1 - Math.pow(1 - progress, 3);
-        const current = startValue + distance * eased;
-        dialOffsetRef.current = current;
-        setDialOffset(current);
-
-        if (progress < 1) {
-          dialAnimFrameRef.current = requestAnimationFrame(tick);
-        } else {
-          dialAnimFrameRef.current = null;
-          dialOffsetRef.current = target;
-          setDialOffset(target);
-        }
-      };
-
-      dialAnimFrameRef.current = requestAnimationFrame(tick);
-    },
-    [stopDialAnimation]
-  );
-
-  const stepCircularDial = useCallback(
-    (deltaSteps: number) => {
-      const target = Math.round(dialOffsetRef.current) + deltaSteps;
-      animateDialTo(target);
-    },
-    [animateDialTo]
-  );
-
-  const handleDialPointerDown = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      if (!e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
-      stopDialAnimation();
-      const trackWidth = dialTrackRef.current?.clientWidth || 260;
-      const slotWidth = Math.max(48, trackWidth / 4);
-      dialDragRef.current = {
-        pointerId: e.pointerId,
-        startX: e.clientX,
-        lastX: e.clientX,
-        lastTime: performance.now(),
-        startOffset: dialOffsetRef.current,
-        slotWidth,
-        velocitySlotsPerSec: 0,
-        didDrag: false,
-      };
-    },
-    [stopDialAnimation]
-  );
-
-  const handleDialPointerMove = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      const drag = dialDragRef.current;
-      if (!drag || drag.pointerId !== e.pointerId) return;
-
-      const dxFromStart = e.clientX - drag.startX;
-      if (!drag.didDrag && Math.abs(dxFromStart) >= 6) {
-        drag.didDrag = true;
-        setIsDialDragging(true);
-        try {
-          dialTrackRef.current?.setPointerCapture(e.pointerId);
-        } catch {
-          // Ignore if pointer capture is unavailable on detached elements
-        }
-      }
-
-      if (!drag.didDrag) return;
-
-      const now = performance.now();
-      const dt = Math.max(8, now - drag.lastTime);
-      const stepDx = e.clientX - drag.lastX;
-      const directionSign = dir === 'rtl' ? 1 : -1;
-      const instantVelocity = directionSign * ((stepDx / drag.slotWidth) / (dt / 1000));
-      drag.velocitySlotsPerSec = drag.velocitySlotsPerSec * 0.55 + instantVelocity * 0.45;
-      drag.lastX = e.clientX;
-      drag.lastTime = now;
-
-      // In RTL: swiping rightward (+dx) pulls dial items into the right edge; in LTR: swiping leftward (-dx) advances items from the right edge
-      const nextOffset = drag.startOffset + directionSign * (dxFromStart / drag.slotWidth);
-      dialOffsetRef.current = nextOffset;
-      setDialOffset(nextOffset);
-    },
-    [dir]
-  );
-
-  const finishDialPointerDrag = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      const drag = dialDragRef.current;
-      if (!drag || drag.pointerId !== e.pointerId) return;
-      dialDragRef.current = null;
-      setIsDialDragging(false);
-
-      try {
-        if (dialTrackRef.current?.hasPointerCapture(e.pointerId)) {
-          dialTrackRef.current.releasePointerCapture(e.pointerId);
-        }
-      } catch {
-        // Ignore
-      }
-
-      if (!drag.didDrag) return;
-      suppressDialClickUntilRef.current = performance.now() + 260;
-
-      const extraSlots = clampCircularMomentumSlots(drag.velocitySlotsPerSec, 3.5);
-      const snappedTarget = Math.round(dialOffsetRef.current + extraSlots);
-      animateDialTo(snappedTarget);
-    },
-    [animateDialTo]
-  );
-
-  const circularDialSlots = useMemo(
-    () => computeCircularDialSlots(dialOffset, dialItems.length, 4),
-    [dialOffset, dialItems.length]
-  );
-
-  const dialWaveCount = Math.max(1, Math.ceil(dialItems.length / 4));
-  const activeDialIndex = wrapCircularIndex(Math.round(dialOffset), dialItems.length);
-  const activeDialWave = Math.min(dialWaveCount - 1, Math.floor(activeDialIndex / 4));
-
-  const jumpDialToWave = useCallback(
-    (waveIdx: number) => {
-      const count = dialItems.length || 1;
-      const targetMod = Math.min(count - 1, waveIdx * 4);
-      const currentRounded = Math.round(dialOffsetRef.current);
-      const currentMod = wrapCircularIndex(currentRounded, count);
-      let diff = targetMod - currentMod;
-      if (diff > count / 2) diff -= count;
-      if (diff < -count / 2) diff += count;
-      animateDialTo(currentRounded + diff);
-    },
-    [dialItems.length, animateDialTo]
-  );
 
   return (
     <div
@@ -3440,225 +3269,88 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
       )}
 
       {/* ===================== ANCHORED CIRCULAR GLASS DOCK (Recite CTA + Circular Sliding Dial) ===================== */}
-      <nav
-        aria-label={t('أدوات المصحف السريعة', "Mus'haf quick tools")}
-        onTouchStart={(e) => e.stopPropagation()}
-        onTouchMove={(e) => e.stopPropagation()}
-        onTouchEnd={(e) => e.stopPropagation()}
-        className={`fixed bottom-3 inset-x-3 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-[min(94vw,540px)] z-40 rounded-3xl border backdrop-blur-xl transition-[opacity,transform] duration-200 will-change-transform pb-[env(safe-area-inset-bottom)] overflow-hidden ${glassDockClasses} ${
-          isChromeHidden
-            ? 'translate-y-24 opacity-0 pointer-events-none'
-            : 'translate-y-0 opacity-100'
-        }`}
-      >
-        {/* Razor-thin audio progress indicator along top rim of dock */}
-        {isPlayingAudio && (
-          <div dir="ltr" className="w-full h-[2.5px] bg-current/10">
-            <div
-              className="h-full bg-gradient-to-r from-[#1F3A6E] via-[#2E5499] to-[#D9B45A]"
-              style={{ width: `${audioProgressPercent}%` }}
-            />
-          </div>
+      <CircularGlassDock
+        items={dialItems}
+        isLightSurface={isLightPaper}
+        surfaceClasses={glassDockClasses}
+        dir={dir}
+        lang={lang}
+        ariaLabel={t('أدوات المصحف السريعة', "Mus'haf quick tools")}
+        trackAriaLabel={t(
+          'أقسام وأدوات القراءة المتحركة — اسحب يميناً أو يساراً للتدوير',
+          'Rotating reading tools — swipe left or right to browse'
         )}
+        isChromeHidden={isChromeHidden}
+        showAudioProgress={isPlayingAudio}
+        audioProgressPercent={audioProgressPercent}
+        onCustomize={onCustomizeDock}
+        primaryCta={{
+          label: t('تلاوة', 'Recite'),
+          title: t('تشغيل أو إيقاف التلاوة الصوتية', 'Play or pause audio recitation'),
+          isActive: isPlayingAudio || isAudioSheetOpen,
+          icon: isPlayingAudio ? (
+            <Pause className="w-4 h-4 fill-current" />
+          ) : (
+            <Play className={`w-4 h-4 ${isLightPaper ? 'text-[#1F3A6E]' : 'text-[#D9B45A]'}`} />
+          ),
+          onClick: () => {
+            setActiveDockSheet('none');
+            if (isPlayingAudio) {
+              reciteButtonSyncPendingRef.current = false;
+              onTogglePlayAudio?.();
+              return;
+            }
+            const startTarget = resolveReciteStartTarget({
+              readerMode,
+              currentSurahNumber: surahData.meta.number,
+              activeAyahNumber,
+              visiblePageAyahs: pageData?.ayahs || [],
+              manualHighlight: manualHighlight
+                ? {
+                    surahNumber: manualHighlight.surahNumber,
+                    ayahNumber: manualHighlight.ayah.numberInSurah,
+                  }
+                : null,
+            });
+            // Guarantee synchronized word-highlight + reciter scroll when pressing "تلاوة"
+            reciteButtonSyncPendingRef.current = true;
+            manualHighlightRef.current = null;
+            setManualHighlight(null);
+            isManualHighlightModeRef.current = false;
+            setIsManualHighlightMode(false);
+            scrollModeRef.current = 'reciter-sync';
+            setScrollMode('reciter-sync');
+            isManualOverrideRef.current = false;
+            setIsUserInteracting(false);
+            setIsAutoScrollPaused(false);
+            setIsPausedAtAyah(false);
+            setAutoScrollSpeed(0.5);
+            setIsAutoScrolling(true);
+            if (!isSmartScrollActive) {
+              onToggleSmartScroll?.();
+            }
+            if (containerRef.current) {
+              const top = containerRef.current.scrollTop;
+              preciseScrollTop.current = top;
+              lastProgrammaticScrollTopRef.current = top;
+            }
 
-        <div className="flex items-center px-1.5 py-1.5 gap-1">
-          {/* Anchored Primary CTA: Recite */}
-          <button
-            type="button"
-            onClick={() => {
-              setActiveDockSheet('none');
-              if (isPlayingAudio) {
-                onTogglePlayAudio?.();
-                return;
-              }
-              const startTarget = resolveReciteStartTarget({
-                readerMode,
-                currentSurahNumber: surahData.meta.number,
-                activeAyahNumber,
-                visiblePageAyahs: pageData?.ayahs || [],
-                manualHighlight: manualHighlight
-                  ? {
-                      surahNumber: manualHighlight.surahNumber,
-                      ayahNumber: manualHighlight.ayah.numberInSurah,
-                    }
-                  : null,
-              });
-              if (startTarget.needsSwitch && onAyahAudioSelect) {
-                onAyahAudioSelect(startTarget.ayahNumber, startTarget.surahNumber);
-                return;
-              }
-              if (onTogglePlayAudio) {
-                onTogglePlayAudio();
-              } else {
-                onOpenAudioSheet?.();
-              }
-            }}
-            onContextMenu={(e) => {
-              e.preventDefault();
+            if (startTarget.needsSwitch && onAyahAudioSelect) {
+              onAyahAudioSelect(startTarget.ayahNumber, startTarget.surahNumber);
+              return;
+            }
+            if (onTogglePlayAudio) {
+              onTogglePlayAudio();
+            } else {
               onOpenAudioSheet?.();
-            }}
-            className={`w-[20%] min-w-[64px] max-w-[82px] shrink-0 min-h-[50px] rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
-              isPlayingAudio || isAudioSheetOpen
-                ? isLightPaper
-                  ? 'bg-[#1F3A6E] text-[#F6EFDD]'
-                  : 'bg-[#1F3A6E]/80 text-[#D9B45A] border border-[#D9B45A]/35'
-                : 'hover:bg-current/5'
-            }`}
-            title={t('تشغيل أو إيقاف التلاوة الصوتية', 'Play or pause audio recitation')}
-          >
-            {isPlayingAudio ? (
-              <Pause className="w-4 h-4 fill-current" />
-            ) : (
-              <Play className={`w-4 h-4 ${isLightPaper ? 'text-[#1F3A6E]' : 'text-[#D9B45A]'}`} />
-            )}
-            <span className="text-[11px] font-bold whitespace-nowrap">{t('تلاوة', 'Recite')}</span>
-          </button>
-
-          {/* Subtle Hairline Divider */}
-          <div
-            aria-hidden="true"
-            className={`h-8 w-px shrink-0 ${isLightPaper ? 'bg-[#8A6418]/22' : 'bg-[#D9B45A]/22'}`}
-          />
-
-          {/* Desktop prev step button */}
-          <button
-            type="button"
-            onClick={() => stepCircularDial(-1)}
-            aria-label={t('الأدوات السابقة', 'Previous tools')}
-            title={t('الأدوات السابقة', 'Previous tools')}
-            className="hidden sm:flex shrink-0 w-7 min-h-[44px] items-center justify-center rounded-xl opacity-65 hover:opacity-100 hover:bg-current/5 transition-opacity cursor-pointer"
-          >
-            {dir === 'rtl' ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
-          </button>
-
-          {/* Infinite Circular Dial Track (4 visible items smoothly rotating on swipe/wheel) */}
-          <div
-            ref={dialTrackRef}
-            role="region"
-            aria-roledescription={t('شريط أدوات دائري متحرك', 'Circular rotating toolbar')}
-            aria-label={t(
-              'أقسام وأدوات القراءة المتحركة — اسحب يميناً أو يساراً للتدوير',
-              'Rotating reading tools — swipe left or right to browse'
-            )}
-            tabIndex={0}
-            onPointerDown={handleDialPointerDown}
-            onPointerMove={handleDialPointerMove}
-            onPointerUp={finishDialPointerDrag}
-            onPointerCancel={finishDialPointerDrag}
-            onWheel={(e) => {
-              const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-              if (Math.abs(delta) < 6) return;
-              const now = performance.now();
-              if (now - lastDialWheelRef.current < 160) return;
-              lastDialWheelRef.current = now;
-              stepCircularDial(delta > 0 ? 1 : -1);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'ArrowRight') {
-                e.preventDefault();
-                stepCircularDial(1);
-              } else if (e.key === 'ArrowLeft') {
-                e.preventDefault();
-                stepCircularDial(-1);
-              }
-            }}
-            style={{
-              touchAction: 'pan-y',
-              overscrollBehaviorX: 'contain',
-              maskImage: 'linear-gradient(to left, transparent 0%, black 7%, black 93%, transparent 100%)',
-              WebkitMaskImage: 'linear-gradient(to left, transparent 0%, black 7%, black 93%, transparent 100%)',
-            }}
-            className={`relative flex-1 min-w-0 h-[50px] overflow-hidden select-none outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]/60 rounded-2xl ${
-              isDialDragging ? 'cursor-grabbing' : 'cursor-grab sm:cursor-pointer'
-            }`}
-          >
-            {circularDialSlots.map((slot) => {
-              const item = dialItems[slot.itemIndex];
-              if (!item) return null;
-              return (
-                <button
-                  key={`dial-slot-${slot.virtualSlot}`}
-                  type="button"
-                  disabled={!slot.isInteractive}
-                  aria-hidden={!slot.isInteractive}
-                  tabIndex={slot.isInteractive ? 0 : -1}
-                  onClick={(e) => {
-                    if (performance.now() < suppressDialClickUntilRef.current || !slot.isInteractive) {
-                      e.preventDefault();
-                      return;
-                    }
-                    item.onClick();
-                  }}
-                  onContextMenu={item.onContextMenu}
-                  title={item.title}
-                  style={{
-                    transform: `translate3d(${dir === 'rtl' ? -slot.slotPosition * 100 : slot.slotPosition * 100}%, 0, 0) scale(${slot.scale})`,
-                    opacity: slot.opacity,
-                  }}
-                  className={`absolute top-0 bottom-0 ${dir === 'rtl' ? 'right-0' : 'left-0'} w-1/4 px-0.5 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-colors will-change-transform ${
-                    slot.isInteractive ? 'cursor-pointer' : 'pointer-events-none'
-                  } ${
-                    item.isActive
-                      ? isLightPaper
-                        ? 'bg-[#1F3A6E] text-[#F6EFDD]'
-                        : 'bg-[#1F3A6E]/80 text-[#D9B45A] border border-[#D9B45A]/35'
-                      : 'hover:bg-current/5'
-                  }`}
-                >
-                  {item.icon}
-                  <span className="text-[10px] min-[375px]:text-[11px] font-bold whitespace-nowrap">{item.label}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Desktop next step button */}
-          <button
-            type="button"
-            onClick={() => stepCircularDial(1)}
-            aria-label={t('المزيد من الأدوات', 'Next tools')}
-            title={t('المزيد من الأدوات', 'Next tools')}
-            className="hidden sm:flex shrink-0 w-7 min-h-[44px] items-center justify-center rounded-xl opacity-65 hover:opacity-100 hover:bg-current/5 transition-opacity cursor-pointer"
-          >
-            {dir === 'rtl' ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-          </button>
-        </div>
-
-        {/* Subtle Swipe-Wave Indicator Segments Below Circular Dial */}
-        {dialWaveCount > 1 && (
-          <div className="flex items-center px-1.5 pb-1 -mt-0.5 gap-1">
-            <div className="w-[20%] min-w-[64px] max-w-[82px] shrink-0" aria-hidden="true" />
-            <div className="w-px shrink-0" aria-hidden="true" />
-            <div className="flex-1 flex items-center justify-center gap-1">
-              {Array.from({ length: dialWaveCount }, (_, waveIdx) => {
-                const isActive = waveIdx === activeDialWave;
-                return (
-                  <button
-                    key={waveIdx}
-                    type="button"
-                    onClick={() => jumpDialToWave(waveIdx)}
-                    aria-label={t(
-                      `مجموعة أدوات ${formatLocalizedDigits(waveIdx + 1, lang)} من ${formatLocalizedDigits(dialWaveCount, lang)}`,
-                      `Tool group ${waveIdx + 1} of ${dialWaveCount}`
-                    )}
-                    className="px-1.5 py-0.5 flex items-center justify-center cursor-pointer"
-                  >
-                    <span
-                      className={`block h-[2.5px] rounded-full transition-all duration-200 ${
-                        isActive
-                          ? isLightPaper
-                            ? 'w-5 bg-[#1F3A6E]'
-                            : 'w-5 bg-[#D9B45A]'
-                          : 'w-2.5 bg-current opacity-25 hover:opacity-50'
-                      }`}
-                    />
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-      </nav>
+            }
+          },
+          onContextMenu: (e) => {
+            e.preventDefault();
+            onOpenAudioSheet?.();
+          },
+        }}
+      />
 
       {/* ===================== DOCK FLOATING SHEETS ===================== */}
       {activeDockSheet !== 'none' && !isChromeHidden && (

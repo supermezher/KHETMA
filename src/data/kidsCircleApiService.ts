@@ -15,6 +15,18 @@ export interface RemoteKidsMember {
   lastSeenAt: string;
 }
 
+export interface RemoteSubmissionAutoEval {
+  status: 'evaluated' | 'unavailable';
+  transcript: string;
+  accuracyPercent: number;
+  matchedCount: number;
+  totalExpectedWords: number;
+  missedWords: string[];
+  isLikelyComplete: boolean;
+  evaluatedAt: string;
+  note?: string;
+}
+
 export interface RemoteVoiceSubmission {
   id: string;
   kidId: string;
@@ -22,10 +34,12 @@ export interface RemoteVoiceSubmission {
   surahNumber: number;
   ayahNumber: number;
   endAyahNumber?: number;
+  expectedAyahText?: string;
   audioDataUrl: string;
   mimeType: string;
   durationSec: number;
   status: 'pending' | 'approved' | 'retry';
+  autoEvaluation?: RemoteSubmissionAutoEval;
   supervisorFeedbackText?: string;
   supervisorAudioDataUrl?: string;
   createdAt: string;
@@ -40,6 +54,14 @@ export interface RemoteCircleSupervisorSession {
 }
 
 export const KIDS_SUPERVISOR_SESSION_KEY = 'bayan_kids_supervisor_circle_v1';
+const KIDS_SUPERVISOR_KEYS_MAP_KEY = 'bayan_kids_supervisor_keys_v1';
+
+export function getSavedSupervisorAdminKey(circleCode: string): string | null {
+  if (!/^\d{6}$/.test(circleCode)) return null;
+  const map = safeLocalStorage.getJSON<Record<string, unknown>>(KIDS_SUPERVISOR_KEYS_MAP_KEY, {});
+  const val = map?.[circleCode];
+  return typeof val === 'string' && val.trim() ? val.trim() : null;
+}
 
 export function loadSupervisorCircleSession(): RemoteCircleSupervisorSession | null {
   const raw = safeLocalStorage.getJSON<Partial<RemoteCircleSupervisorSession> | null>(
@@ -74,6 +96,11 @@ export function saveSupervisorCircleSession(
     return;
   }
   safeLocalStorage.setJSON(KIDS_SUPERVISOR_SESSION_KEY, session);
+  const prevKeys = safeLocalStorage.getJSON<Record<string, string>>(KIDS_SUPERVISOR_KEYS_MAP_KEY, {});
+  safeLocalStorage.setJSON(KIDS_SUPERVISOR_KEYS_MAP_KEY, {
+    ...prevKeys,
+    [session.circleCode]: session.adminKey,
+  });
 }
 
 export function blobToDataUrl(blob: Blob): Promise<string> {
@@ -167,6 +194,40 @@ export async function fetchRemoteCircleAsAdminApi(
     },
   });
   return parseApiJson(res, 'تعذر جلب بيانات الحلقة للمشرف');
+}
+
+export async function restoreRemoteKidsCircleApi(input: {
+  circleCode: string;
+  title: string;
+  supervisorName: string;
+  kids: Array<{
+    kidId: string;
+    name: string;
+    avatarId: KidsAvatarId;
+    stars: number;
+    surahNumber: number;
+    startAyah: number;
+    endAyah: number;
+    repeatCount: 3 | 5 | 7;
+    masteredAyahKeys: string[];
+    completedSurahs: number[];
+  }>;
+}): Promise<{
+  success: boolean;
+  circleCode: string;
+  title: string;
+  supervisorName: string;
+  adminKey: string;
+  kids: RemoteKidsMember[];
+  submissions: RemoteVoiceSubmission[];
+  updatedAt: string;
+}> {
+  const res = await fetch('/api/kids-circle/restore', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  return parseApiJson(res, 'تعذر استعادة الحلقة من السحابة');
 }
 
 export async function fetchRemoteCircleAsKidApi(
@@ -277,6 +338,7 @@ export async function submitKidVoiceRecitationApi(
     surahNumber: number;
     ayahNumber: number;
     endAyahNumber?: number;
+    expectedAyahText?: string;
     audioDataUrl: string;
     mimeType: string;
     durationSec: number;
@@ -298,6 +360,32 @@ export async function submitKidVoiceRecitationApi(
     }),
   });
   return parseApiJson(res, 'تعذر إرسال التسجيل الصوتي للمشرف');
+}
+
+export async function evaluateKidVoiceSubmissionApi(
+  circleCode: string,
+  adminKey: string,
+  submissionId: string,
+  expectedAyahText?: string
+): Promise<{
+  success: boolean;
+  submission: RemoteVoiceSubmission;
+}> {
+  const res = await fetch(
+    `/api/kids-circle/${encodeURIComponent(circleCode)}/submissions/${encodeURIComponent(submissionId)}/evaluate`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-admin-key': adminKey,
+      },
+      body: JSON.stringify({
+        adminKey,
+        expectedAyahText,
+      }),
+    }
+  );
+  return parseApiJson(res, 'تعذر تشغيل التحليل الآلي للتلاوة');
 }
 
 export async function reviewKidVoiceSubmissionApi(

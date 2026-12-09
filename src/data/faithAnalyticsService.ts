@@ -1,4 +1,5 @@
 import { safeLocalStorage } from '../utils/safeStorage';
+import { notifyPersonalDataChanged } from '../utils/wirdReminders';
 
 export interface DailyActivityRecord {
   ayahs: number;
@@ -127,6 +128,7 @@ function saveFaithStats(stats: FaithStats): FaithStats {
     thisWeekAyahs: computeThisWeekAyahs(stats.history),
   };
   safeLocalStorage.setJSON(STORAGE_KEY, normalized);
+  notifyPersonalDataChanged('faith');
   return normalized;
 }
 

@@ -1,0 +1,562 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Explicitly authorized application administrator record.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the administrator.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "description": "Fixed administrator role label."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin entry was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin entry was updated."
+        }
+      },
+      "required": ["uid", "role", "createdAt", "updatedAt"]
+    },
+    "UserPublic": {
+      "title": "UserPublic",
+      "description": "Non-PII public profile card for signed-in app sync.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Safe display name.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": ["ownerId", "displayName", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Owner-only PII record storing verified email address.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified account email address.",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": ["ownerId", "email", "createdAt", "updatedAt"]
+    },
+    "UserPrivateBackup": {
+      "title": "UserPrivateBackup",
+      "description": "Owner-only encrypted-transport cloud backup of personal Quran progress (notes, bookmarks, SRS, Khatma plan, preferences).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "version": {
+          "type": "integer",
+          "description": "Backup schema version (1 or 2)."
+        },
+        "payloadJson": {
+          "type": "string",
+          "description": "Serialized validated BayanUserBackup JSON string.",
+          "minLength": 2,
+          "maxLength": 512000
+        },
+        "notesCount": {
+          "type": "integer",
+          "description": "Count of Tadabbur reflections included."
+        },
+        "bookmarksCount": {
+          "type": "integer",
+          "description": "Count of Surah bookmarks included."
+        },
+        "srsCount": {
+          "type": "integer",
+          "description": "Count of memorization SRS cards included."
+        },
+        "exportedAt": {
+          "type": "string",
+          "description": "ISO timestamp label when backup was generated.",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "version",
+        "payloadJson",
+        "notesCount",
+        "bookmarksCount",
+        "srsCount",
+        "exportedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "KhatmaRoom": {
+      "title": "KhatmaRoom",
+      "description": "Persistent Collective Khatma room record in Firestore.",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "description": "Room identifier.",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Creator Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether room is listed publicly."
+        },
+        "dedicationTitle": {
+          "type": "string",
+          "description": "Title or intention of the collective Khatma.",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "creatorName": {
+          "type": "string",
+          "description": "Display name of the room creator.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "deadlineDays": {
+          "type": "integer",
+          "description": "Target completion window in days (1 to 365)."
+        },
+        "claimedCount": {
+          "type": "integer",
+          "description": "Count of claimed Juz parts (0 to 30)."
+        },
+        "completedCount": {
+          "type": "integer",
+          "description": "Count of completed Juz parts (0 to 30)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "completed", "archived"],
+          "description": "Lifecycle status of the room."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "roomId",
+        "ownerId",
+        "isPublic",
+        "dedicationTitle",
+        "creatorName",
+        "deadlineDays",
+        "claimedCount",
+        "completedCount",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "KhatmaPart": {
+      "title": "KhatmaPart",
+      "description": "Single Juz (1-30) state inside a persistent Khatma room.",
+      "type": "object",
+      "properties": {
+        "juzNumber": {
+          "type": "integer",
+          "description": "Juz number from 1 to 30."
+        },
+        "juzName": {
+          "type": "string",
+          "description": "Localized Juz label.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "claimedBy": {
+          "type": "string",
+          "description": "Reader display name or empty string if unclaimed.",
+          "maxLength": 60
+        },
+        "claimedByUid": {
+          "type": "string",
+          "description": "UID of signed-in claimer or empty string.",
+          "maxLength": 128
+        },
+        "claimedAt": {
+          "type": "string",
+          "description": "ISO timestamp label when claimed.",
+          "maxLength": 40
+        },
+        "isCompleted": {
+          "type": "boolean",
+          "description": "Whether this Juz has been marked completed."
+        },
+        "surahsCovered": {
+          "type": "string",
+          "description": "Short summary of Surahs/Ayahs in this Juz.",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "juzNumber",
+        "juzName",
+        "claimedBy",
+        "claimedByUid",
+        "isCompleted",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "KidsCircle": {
+      "title": "KidsCircle",
+      "description": "Supervisor-managed Kids Hifz Circle persisted in Firestore.",
+      "type": "object",
+      "properties": {
+        "circleCode": {
+          "type": "string",
+          "description": "6-digit circle code.",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[0-9]{6}$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Supervisor Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Circle name.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "supervisorName": {
+          "type": "string",
+          "description": "Supervisor display name.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "kidsCount": {
+          "type": "integer",
+          "description": "Total joined children (0 to 25)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "archived"],
+          "description": "Circle lifecycle status."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "circleCode",
+        "ownerId",
+        "title",
+        "supervisorName",
+        "kidsCount",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "KidsMember": {
+      "title": "KidsMember",
+      "description": "Child progress and assigned Wird summary inside a Kids Hifz Circle.",
+      "type": "object",
+      "properties": {
+        "kidId": {
+          "type": "string",
+          "description": "Unique child member ID.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Child nickname or display name.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "avatarId": {
+          "type": "string",
+          "enum": ["star", "sprout", "moon", "crown", "book", "sun"],
+          "description": "Chosen avatar icon identifier."
+        },
+        "stars": {
+          "type": "integer",
+          "description": "Total earned stars (0 to 50000)."
+        },
+        "surahNumber": {
+          "type": "integer",
+          "description": "Assigned Wird Surah (1 to 114)."
+        },
+        "startAyah": {
+          "type": "integer",
+          "description": "Assigned Wird start Ayah."
+        },
+        "endAyah": {
+          "type": "integer",
+          "description": "Assigned Wird end Ayah."
+        },
+        "repeatCount": {
+          "type": "integer",
+          "description": "Assigned repetition count (3, 5, or 7)."
+        },
+        "masteredAyahKeys": {
+          "type": "array",
+          "description": "Bounded recent mastered Ayah keys (max 500)."
+        },
+        "completedSurahs": {
+          "type": "array",
+          "description": "Completed Surah numbers (max 114)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "kidId",
+        "name",
+        "avatarId",
+        "stars",
+        "surahNumber",
+        "startAyah",
+        "endAyah",
+        "repeatCount",
+        "masteredAyahKeys",
+        "completedSurahs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "KidsSubmissionSummary": {
+      "title": "KidsSubmissionSummary",
+      "description": "Persisted summary and automatic evaluation metadata for a child's recitation submission.",
+      "type": "object",
+      "properties": {
+        "submissionId": {
+          "type": "string",
+          "description": "Submission identifier.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kidId": {
+          "type": "string",
+          "description": "Child member ID.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kidName": {
+          "type": "string",
+          "description": "Child display name.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "surahNumber": {
+          "type": "integer",
+          "description": "Surah number (1 to 114)."
+        },
+        "ayahNumber": {
+          "type": "integer",
+          "description": "Start Ayah number."
+        },
+        "endAyahNumber": {
+          "type": "integer",
+          "description": "End Ayah number."
+        },
+        "durationSec": {
+          "type": "integer",
+          "description": "Recording duration in seconds (1 to 180)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "retry"],
+          "description": "Review decision status."
+        },
+        "autoAccuracyPercent": {
+          "type": "integer",
+          "description": "Automatic evaluation accuracy percentage (0 to 100)."
+        },
+        "autoTranscript": {
+          "type": "string",
+          "description": "Captured Arabic recitation transcript.",
+          "maxLength": 1200
+        },
+        "autoMissedCount": {
+          "type": "integer",
+          "description": "Number of missed words in automatic evaluation."
+        },
+        "supervisorFeedbackText": {
+          "type": "string",
+          "description": "Optional encouraging supervisor feedback.",
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "submissionId",
+        "kidId",
+        "kidName",
+        "surahNumber",
+        "ayahNumber",
+        "endAyahNumber",
+        "durationSec",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Explicit administrator privileges lookup collection."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublic" },
+      "description": "Non-PII user display metadata keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/private/info": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Strictly private PII document storing user email."
+    },
+    "/users/{userId}/private/backup": {
+      "schema": { "$ref": "#/entities/UserPrivateBackup" },
+      "description": "Strictly owner-only cloud backup of personal Quran progress."
+    },
+    "/khatmaRooms/{roomId}": {
+      "schema": { "$ref": "#/entities/KhatmaRoom" },
+      "description": "Persistent Collective Khatma rooms synchronized to Firestore."
+    },
+    "/khatmaRooms/{roomId}/parts/{partId}": {
+      "schema": { "$ref": "#/entities/KhatmaPart" },
+      "description": "Juz 1-30 state inside each Khatma room."
+    },
+    "/kidsCircles/{circleId}": {
+      "schema": { "$ref": "#/entities/KidsCircle" },
+      "description": "Supervisor-owned Kids Hifz Circles persisted in Firestore."
+    },
+    "/kidsCircles/{circleId}/kids/{kidId}": {
+      "schema": { "$ref": "#/entities/KidsMember" },
+      "description": "Children enrolled in a supervisor's circle."
+    },
+    "/kidsCircles/{circleId}/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/KidsSubmissionSummary" },
+      "description": "Automatic recitation evaluation summaries and review statuses for submissions."
+    }
+  }
+}

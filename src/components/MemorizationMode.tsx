@@ -4,12 +4,17 @@ import { SURAHS_LIST, getSurahDisplayName } from '../data/quranMetadata';
 import { safeLocalStorage } from '../utils/safeStorage';
 import { formatLocalDate, recordAyahReadActivity } from '../data/faithAnalyticsService';
 import { recordMushafPageReadInWird } from '../utils/personalKhatma';
+import { notifyPersonalDataChanged } from '../utils/wirdReminders';
 import {
   evaluateRecitationAgainstAyah,
-  getSpeechRecognitionConstructor,
   RecitationEvaluationResult,
-  SpeechRecognitionLike,
+  tokenizeRecitedTranscript,
 } from '../utils/recitationMatcher';
+import {
+  isSmartVoiceSupported,
+  startVoiceRecitationSession,
+  VoiceRecitationSessionHandle,
+} from '../utils/voiceRecitationSession';
 import { toArabicIndic } from './khatma/KhatmaRing';
 import { AudioLevelMeter } from './AudioLevelMeter';
 import { formatLocalizedDigits, useLanguage } from '../utils/i18n';
@@ -201,14 +206,18 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
   const selfAudioRef = useRef<HTMLAudioElement | null>(null);
   const recordedUrlRef = useRef<string | null>(null);
 
-  // Live Smart Voice Tasmie (Arabic Speech Recognition -> automatic word reveal & miss detection)
-  const [isSpeechSupported] = useState<boolean>(() => Boolean(getSpeechRecognitionConstructor()));
+  // Live Smart Voice Tasmie (Web Speech Recognition + cross-browser Mic Transcription fallback)
+  const [isSpeechSupported] = useState<boolean>(() => isSmartVoiceSupported());
   const [isVoiceChecking, setIsVoiceChecking] = useState<boolean>(false);
+  const [isAnalyzingVoice, setIsAnalyzingVoice] = useState<boolean>(false);
+  const [isSpeechDetected, setIsSpeechDetected] = useState<boolean>(false);
+  const [voiceMediaStream, setVoiceMediaStream] = useState<MediaStream | null>(null);
   const [voiceTranscript, setVoiceTranscript] = useState<string>('');
   const [voiceEval, setVoiceEval] = useState<RecitationEvaluationResult | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
-  const speechRecRef = useRef<SpeechRecognitionLike | null>(null);
-  const voiceIntentStopRef = useRef<boolean>(false);
+  const [voiceInterimMap, setVoiceInterimMap] = useState<Record<number, Set<number>>>({});
+  const voiceSessionRef = useRef<VoiceRecitationSessionHandle | null>(null);
+  const consumedTokenOffsetRef = useRef<number>(0);
   const speechContextRef = useRef<{
     ayahNumber: number;
     words: string[];
@@ -239,20 +248,18 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
   }, []);
 
   const stopVoiceCheck = useCallback((clearResults = false) => {
-    voiceIntentStopRef.current = true;
-    if (speechRecRef.current) {
-      try {
-        speechRecRef.current.onresult = null;
-        speechRecRef.current.onerror = null;
-        speechRecRef.current.onend = null;
-        speechRecRef.current.stop();
-      } catch {
-        // Ignore already-stopped SpeechRecognition
-      }
-      speechRecRef.current = null;
+    consumedTokenOffsetRef.current = 0;
+    if (voiceSessionRef.current) {
+      const session = voiceSessionRef.current;
+      voiceSessionRef.current = null;
+      session.stop(clearResults);
     }
-    setIsVoiceChecking(false);
     if (clearResults) {
+      setIsVoiceChecking(false);
+      setIsAnalyzingVoice(false);
+      setIsSpeechDetected(false);
+      setVoiceMediaStream(null);
+      setVoiceInterimMap({});
       setVoiceTranscript('');
       setVoiceEval(null);
       setVoiceError(null);
@@ -434,6 +441,10 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
 
   const isDueListEmpty = onlyDueFilter && dueAyahsInRange.length === 0;
   const activeAyahList = onlyDueFilter ? dueAyahsInRange : rangeAyahs;
+  const activeAyahListRef = useRef<Ayah[]>(activeAyahList);
+  activeAyahListRef.current = activeAyahList;
+  const surahNumberRef = useRef<number>(surahNumber);
+  surahNumberRef.current = surahNumber;
   const safeIdx =
     activeAyahList.length > 0 ? Math.min(currentIdx, activeAyahList.length - 1) : 0;
   const currentAyah = activeAyahList[safeIdx] ?? null;
@@ -617,6 +628,41 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
     hidePattern,
     revealedWordIndices,
     onFocusAyah,
+  ]);
+
+  const revealVoiceExpectedHint = useCallback(() => {
+    if (!currentAyah) return;
+    const targetIdx = voiceEval?.nextExpectedRawIndex;
+    if (targetIdx !== null && targetIdx !== undefined) {
+      if (scopeMode === 'mushaf-page' && reciteViewMode === 'full-page') {
+        const revealedForAyah = pageRevealedMap[currentAyah.numberInSurah] ?? new Set<number>();
+        if (isMemorizationWordHidden(targetIdx, hidePattern, revealedForAyah)) {
+          setPageRevealedMap((prev) => {
+            const nextSet = new Set(prev[currentAyah.numberInSurah] ?? []);
+            nextSet.add(targetIdx);
+            return { ...prev, [currentAyah.numberInSurah]: nextSet };
+          });
+          return;
+        }
+      } else if (isMemorizationWordHidden(targetIdx, hidePattern, revealedWordIndices)) {
+        setRevealedWordIndices((prev) => {
+          const nextSet = new Set(prev);
+          nextSet.add(targetIdx);
+          return nextSet;
+        });
+        return;
+      }
+    }
+    revealNextWordHint();
+  }, [
+    currentAyah,
+    voiceEval?.nextExpectedRawIndex,
+    scopeMode,
+    reciteViewMode,
+    pageRevealedMap,
+    hidePattern,
+    revealedWordIndices,
+    revealNextWordHint,
   ]);
 
   // Scoped keyboard navigation for desktop efficiency
@@ -833,6 +879,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
   };
 
   const hideAll = () => {
+    setVoiceInterimMap({});
     if (scopeMode === 'mushaf-page' && reciteViewMode === 'full-page') {
       setPageRevealedMap({});
       return;
@@ -847,6 +894,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
       const nextRecord = computeNextSrsState(prev[key], status);
       const updated = { ...prev, [key]: nextRecord };
       safeLocalStorage.setJSON(SRS_STORAGE_KEY, updated);
+      notifyPersonalDataChanged('srs');
       return updated;
     });
     if (safeIdx < activeAyahList.length - 1) {
@@ -863,6 +911,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
         updated[key] = computeNextSrsState(prev[key], status);
       }
       safeLocalStorage.setJSON(SRS_STORAGE_KEY, updated);
+      notifyPersonalDataChanged('srs');
       return updated;
     });
     if (status === 'mastered') {
@@ -879,8 +928,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
       return;
     }
 
-    const RecognitionCtor = getSpeechRecognitionConstructor();
-    if (!RecognitionCtor || !currentAyah) {
+    if (!isSmartVoiceSupported() || !currentAyah) {
       setVoiceError(
         t(
           'المتصفح الحالي لا يدعم التسميع الصوتي المباشر؛ يمكنك استخدام زر «سجّل تسميعك وقارن».',
@@ -890,122 +938,163 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
       return;
     }
 
-    try {
-      clearPendingAdvanceTimers();
-      if (isPlayingAudio) onPauseAudio?.();
-      cleanupRecordingResources(true);
-      voiceIntentStopRef.current = false;
-      setVoiceError(null);
-      setVoiceTranscript('');
-      setVoiceEval(null);
+    clearPendingAdvanceTimers();
+    if (isPlayingAudio) onPauseAudio?.();
+    cleanupRecordingResources(true);
+    consumedTokenOffsetRef.current = 0;
+    setVoiceError(null);
+    setVoiceTranscript('');
+    setVoiceEval(null);
+    setVoiceInterimMap({});
+    setIsSpeechDetected(false);
+    setIsAnalyzingVoice(false);
+    setVoiceMediaStream(null);
+    setIsVoiceChecking(true);
 
-      const recognition = new RecognitionCtor();
-      recognition.lang = 'ar-SA';
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.maxAlternatives = 1;
+    const session = startVoiceRecitationSession({
+      isEnglish,
+      onAnalyzingChange: (analyzing) => setIsAnalyzingVoice(analyzing),
+      onSpeechDetected: (detected) => setIsSpeechDetected(detected),
+      onMediaStream: (stream) => setVoiceMediaStream(stream),
+      onTranscript: ({ liveTranscript, finalTranscript, isFinalSnapshot }) => {
+        const allTokens = tokenizeRecitedTranscript(liveTranscript);
+        const finalTokens = tokenizeRecitedTranscript(
+          isFinalSnapshot ? liveTranscript : finalTranscript
+        );
 
-      recognition.onresult = (event) => {
-        const parts: string[] = [];
-        for (let i = 0; i < event.results.length; i++) {
-          const item = event.results[i];
-          if (item && item[0]?.transcript) {
-            parts.push(item[0].transcript);
+        const commitMatchedForAyah = (
+          ayahNum: number,
+          isFullPageCtx: boolean,
+          committedIndices: number[],
+          interimIndices: number[]
+        ) => {
+          if (committedIndices.length > 0) {
+            if (isFullPageCtx) {
+              setPageRevealedMap((prev) => {
+                const nextSet = new Set(prev[ayahNum] ?? []);
+                committedIndices.forEach((idx) => nextSet.add(idx));
+                return { ...prev, [ayahNum]: nextSet };
+              });
+            } else {
+              setRevealedWordIndices((prev) => {
+                const nextSet = new Set(prev);
+                committedIndices.forEach((idx) => nextSet.add(idx));
+                return nextSet;
+              });
+            }
           }
-        }
-        const combinedTranscript = parts.join(' ').trim();
-        setVoiceTranscript(combinedTranscript);
 
-        const ctx = speechContextRef.current;
-        const result = evaluateRecitationAgainstAyah(ctx.words, combinedTranscript);
-        setVoiceEval(result);
+          const committedSet = new Set(committedIndices);
+          const interimOnly = interimIndices.filter((idx) => !committedSet.has(idx));
+          setVoiceInterimMap((prev) => {
+            if (interimOnly.length === 0) {
+              if (!prev[ayahNum]) return prev;
+              const next = { ...prev };
+              delete next[ayahNum];
+              return next;
+            }
+            return { ...prev, [ayahNum]: new Set(interimOnly) };
+          });
+        };
 
-        if (result.matchedRawIndices.length > 0) {
-          if (ctx.isFullPage) {
-            setPageRevealedMap((prev) => {
-              const nextSet = new Set(prev[ctx.ayahNumber] ?? []);
-              result.matchedRawIndices.forEach((idx) => nextSet.add(idx));
-              return { ...prev, [ctx.ayahNumber]: nextSet };
-            });
-          } else {
-            setRevealedWordIndices((prev) => {
-              const nextSet = new Set(prev);
-              result.matchedRawIndices.forEach((idx) => nextSet.add(idx));
-              return nextSet;
-            });
+        let ctx = speechContextRef.current;
+        let currentEval: RecitationEvaluationResult | null = null;
+        let displayTranscript = '';
+
+        // Bounded loop allows seamless multi-ayah advancement in Full Page mode even if two short ayahs finish together
+        for (let step = 0; step < 5; step++) {
+          const activeAllTokens = allTokens.slice(consumedTokenOffsetRef.current);
+          const activeFinalTokens =
+            finalTokens.length > consumedTokenOffsetRef.current
+              ? finalTokens.slice(consumedTokenOffsetRef.current)
+              : [];
+
+          displayTranscript = activeAllTokens.join(' ');
+          const liveResult = evaluateRecitationAgainstAyah(ctx.words, displayTranscript);
+          const finalResult = evaluateRecitationAgainstAyah(
+            ctx.words,
+            activeFinalTokens.join(' ')
+          );
+          currentEval = liveResult;
+
+          if (liveResult.isComplete) {
+            commitMatchedForAyah(ctx.ayahNumber, ctx.isFullPage, liveResult.matchedRawIndices, []);
+
+            if (ctx.isFullPage) {
+              const ayahList = activeAyahListRef.current;
+              const currentPos = ayahList.findIndex((a) => a.numberInSurah === ctx.ayahNumber);
+              if (currentPos !== -1 && currentPos + 1 < ayahList.length) {
+                const nextAyah = ayahList[currentPos + 1];
+                const nextClean = sanitizeAyahText(
+                  nextAyah.text,
+                  surahNumberRef.current,
+                  nextAyah.numberInSurah
+                );
+                const nextWords = nextClean.trim() ? nextClean.trim().split(/\s+/) : [];
+                const consumedNow =
+                  liveResult.consumedTokenCount > 0
+                    ? liveResult.consumedTokenCount
+                    : activeAllTokens.length;
+                consumedTokenOffsetRef.current += consumedNow;
+
+                ctx = {
+                  ayahNumber: nextAyah.numberInSurah,
+                  words: nextWords,
+                  isFullPage: true,
+                };
+                speechContextRef.current = ctx;
+                setCurrentIdx(currentPos + 1);
+                onFocusAyah?.(nextAyah.numberInSurah);
+
+                if (consumedTokenOffsetRef.current < allTokens.length) {
+                  continue;
+                }
+                displayTranscript = '';
+                currentEval = evaluateRecitationAgainstAyah(nextWords, '');
+                break;
+              }
+            }
+
+            // Completed single ayah OR final ayah of the full page
+            setVoiceTranscript(displayTranscript);
+            setVoiceEval(currentEval);
+            if (voiceSessionRef.current) {
+              const activeSession = voiceSessionRef.current;
+              voiceSessionRef.current = null;
+              activeSession.completeAndStop();
+            }
+            return;
           }
+
+          // Not complete yet: commit finalized matches permanently, preview interim ones reversibly
+          commitMatchedForAyah(
+            ctx.ayahNumber,
+            ctx.isFullPage,
+            finalResult.matchedRawIndices,
+            liveResult.matchedRawIndices
+          );
+          break;
         }
 
-        if (result.isComplete) {
-          voiceIntentStopRef.current = true;
-          try {
-            recognition.stop();
-          } catch {
-            // Ignore stop race
-          }
-          speechRecRef.current = null;
-          setIsVoiceChecking(false);
+        setVoiceTranscript(displayTranscript);
+        if (currentEval) {
+          setVoiceEval(currentEval);
         }
-      };
-
-      recognition.onerror = (event) => {
-        if (voiceIntentStopRef.current || event?.error === 'aborted') {
-          setIsVoiceChecking(false);
-          return;
-        }
-        if (event?.error === 'not-allowed' || event?.error === 'service-not-allowed') {
-          setVoiceError(
-            t(
-              'يرجى السماح بصلاحية الميكروفون للتسميع الصوتي الذكي.',
-              'Please allow microphone access for live voice check.'
-            )
-          );
-        } else if (event?.error === 'no-speech') {
-          setVoiceError(
-            t(
-              'لم يُلتقط صوت واضح؛ اقترب من الميكروفون وابدأ القراءة.',
-              'No clear speech detected; move closer to the mic and recite.'
-            )
-          );
-        } else if (event?.error === 'network') {
-          setVoiceError(
-            t(
-              'تتعذر خدمة التعرف الصوتي دون إنترنت؛ استخدم «سجّل تسميعك وقارن».',
-              'Speech recognition requires an internet connection; use "Record & Compare" instead.'
-            )
-          );
-        } else {
-          setVoiceError(
-            t(
-              'تعذر متابعة التسميع الصوتي؛ حاول مرة أخرى.',
-              'Could not continue voice check; please try again.'
-            )
-          );
-        }
-        speechRecRef.current = null;
+      },
+      onError: (msg) => {
+        setVoiceError(msg);
+      },
+      onEnd: () => {
+        voiceSessionRef.current = null;
         setIsVoiceChecking(false);
-      };
+        setIsAnalyzingVoice(false);
+        setIsSpeechDetected(false);
+        setVoiceMediaStream(null);
+        setVoiceInterimMap({});
+      },
+    });
 
-      recognition.onend = () => {
-        if (!voiceIntentStopRef.current) {
-          speechRecRef.current = null;
-          setIsVoiceChecking(false);
-        }
-      };
-
-      speechRecRef.current = recognition;
-      recognition.start();
-      setIsVoiceChecking(true);
-    } catch {
-      speechRecRef.current = null;
-      setIsVoiceChecking(false);
-      setVoiceError(
-        t(
-          'تعذر تشغيل التسميع الصوتي المباشر في هذا المتصفح.',
-          'Unable to start live voice check in this browser.'
-        )
-      );
-    }
+    voiceSessionRef.current = session;
   };
 
   const handleToggleSelfRecording = async () => {
@@ -1134,6 +1223,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
       setSrsMap((prev) => {
         const updated = { ...prev, [key]: computeNextSrsState(prev[key], 'needs-review') };
         safeLocalStorage.setJSON(SRS_STORAGE_KEY, updated);
+        notifyPersonalDataChanged('srs');
         return updated;
       });
     }
@@ -1681,6 +1771,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                       setHidePattern(p.id);
                       setRevealedWordIndices(new Set());
                       setPageRevealedMap({});
+                      setVoiceInterimMap({});
                     }}
                     className={`min-h-[34px] py-1 px-2.5 rounded-lg font-medium transition-all cursor-pointer ${
                       hidePattern === p.id
@@ -1698,7 +1789,10 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                   <div className="flex bg-[#FBF7EE] dark:bg-slate-900 p-0.5 rounded-lg border border-[#D9B45A]/25 dark:border-slate-800">
                     <button
                       type="button"
-                      onClick={() => setReciteViewMode('single-ayah')}
+                      onClick={() => {
+                        if (isVoiceChecking) stopVoiceCheck(true);
+                        setReciteViewMode('single-ayah');
+                      }}
                       className={`min-h-[30px] px-2 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
                         reciteViewMode === 'single-ayah'
                           ? 'bg-[#1F3A6E] text-[#F6EFDD] border border-[#648CD4]/45'
@@ -1709,7 +1803,10 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setReciteViewMode('full-page')}
+                      onClick={() => {
+                        if (isVoiceChecking) stopVoiceCheck(true);
+                        setReciteViewMode('full-page');
+                      }}
                       className={`min-h-[30px] px-2 py-1 rounded-md text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer ${
                         reciteViewMode === 'full-page'
                           ? 'bg-[#1F3A6E] text-[#F6EFDD] border border-[#648CD4]/45'
@@ -1888,8 +1985,13 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                             pageAyah.numberInSurah
                           );
                           const ayahWords = ayahClean.trim() ? ayahClean.trim().split(/\s+/) : [];
-                          const revealedForThisAyah =
+                          const baseRevealed =
                             pageRevealedMap[pageAyah.numberInSurah] ?? new Set<number>();
+                          const interimRevealed = voiceInterimMap[pageAyah.numberInSurah];
+                          const revealedForThisAyah =
+                            interimRevealed && interimRevealed.size > 0
+                              ? new Set([...baseRevealed, ...interimRevealed])
+                              : baseRevealed;
                           const isFocusedAyah =
                             currentAyah?.numberInSurah === pageAyah.numberInSurah;
                           const ayahRec = srsMap[`${surahNumber}:${pageAyah.numberInSurah}`];
@@ -1913,6 +2015,9 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                                     type="button"
                                     onClick={() => {
                                       if (ayahPos !== safeIdx) {
+                                        if (isVoiceChecking) {
+                                          stopVoiceCheck(true);
+                                        }
                                         setCurrentIdx(ayahPos);
                                         onFocusAyah?.(pageAyah.numberInSurah);
                                       }
@@ -1977,7 +2082,16 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                       className="flex flex-wrap items-center justify-center gap-x-2 gap-y-3 font-quran text-2xl sm:text-3xl text-[#1B1A17] dark:text-[#F6EFDD] max-w-2xl leading-relaxed"
                     >
                       {words.map((word, idx) => {
-                        const hidden = isMemorizationWordHidden(idx, hidePattern, revealedWordIndices);
+                        const interimSet = voiceInterimMap[currentAyah.numberInSurah];
+                        const effectiveSingleRevealed =
+                          interimSet && interimSet.size > 0
+                            ? new Set([...revealedWordIndices, ...interimSet])
+                            : revealedWordIndices;
+                        const hidden = isMemorizationWordHidden(
+                          idx,
+                          hidePattern,
+                          effectiveSingleRevealed
+                        );
                         const firstLetterCue =
                           hidden && hidePattern === 'first-letter'
                             ? extractWordFirstLetterHint(word)
@@ -2129,18 +2243,24 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                   </div>
 
                   {/* Live Voice Tasmie Results Panel */}
-                  {(isVoiceChecking || voiceEval || voiceError) && (
+                  {(isVoiceChecking || voiceEval || voiceTranscript || voiceError) && (
                     <div className="mt-3 max-w-xl w-full p-3.5 rounded-xl bg-white dark:bg-[#0d121a]/95 border border-[#D9B45A]/40 dark:border-[#D9B45A]/35 text-start space-y-2 animate-in fade-in duration-150">
-                      {voiceError ? (
-                        <p className="text-xs text-amber-800 dark:text-amber-200">{voiceError}</p>
-                      ) : (
+                      {voiceError && (
+                        <p className="text-xs text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-300/60 dark:border-amber-500/35 rounded-lg px-2.5 py-1.5">
+                          {voiceError}
+                        </p>
+                      )}
+
+                      {(isVoiceChecking || voiceEval || voiceTranscript) && (
                         <>
                           <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
                             <span className="font-bold text-[#8A6418] dark:text-[#D9B45A] flex items-center gap-1.5">
                               <Sparkles className="w-3.5 h-3.5" />
                               <span>
                                 {isVoiceChecking
-                                  ? t('أصغي لتلاوتك… اقرأ الآية غيباً الآن', 'Listening to your recitation… recite from memory')
+                                  ? isAnalyzingVoice
+                                    ? t('جارٍ تحليل التلاوة بالصوت…', 'Analyzing your recitation…')
+                                    : t('أصغي لتلاوتك… اقرأ الآية غيباً الآن', 'Listening to your recitation… recite from memory')
                                   : voiceEval?.isComplete
                                   ? t('ما شاء الله! أتممت تسميع الآية بدقة تامة', 'MashaAllah! Completed Ayah recitation accurately')
                                   : t('نتيجة التسميع الصوتي', 'Voice Check Result')}
@@ -2150,6 +2270,8 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                               {isVoiceChecking && (
                                 <AudioLevelMeter
                                   isActive={isVoiceChecking}
+                                  mediaStream={voiceMediaStream}
+                                  isSpeechDetected={isSpeechDetected}
                                   activitySeed={voiceTranscript.length}
                                   tone="gold"
                                 />
@@ -2190,7 +2312,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                               </span>
                               <button
                                 type="button"
-                                onClick={revealNextWordHint}
+                                onClick={revealVoiceExpectedHint}
                                 className="px-2.5 py-1 rounded-lg bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/45 text-[#F6EFDD] font-bold cursor-pointer"
                               >
                                 {t('افتح لي الكلمة التالية', 'Reveal Next Word')}

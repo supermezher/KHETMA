@@ -1,10 +1,10 @@
-import React, { useState, useEffect, useRef, lazy, Suspense, Component, ErrorInfo, ReactNode } from 'react';
+import React, { useState, useEffect, useRef, useMemo, lazy, Suspense, Component, ErrorInfo, ReactNode } from 'react';
 import {
   BookOpen, Sparkles, Award, Heart, Calendar, HelpCircle,
   PenLine, Search, ChevronDown,
   ShieldCheck, Flame, Maximize2,
   Menu, X, AlertCircle, RefreshCw, AlertTriangle, Sprout,
-  Sun, Moon, Globe, Languages
+  Sun, Moon, Globe, Languages, Compass, Volume2, Play, Pause, Bell, Settings
 } from 'lucide-react';
 import { SURAHS_LIST, getRevelationTypeLabel } from './data/quranMetadata';
 import {
@@ -18,6 +18,7 @@ import {
 import { recordAyahReadActivity, recordPageProgress } from './data/faithAnalyticsService';
 import { QuranReader } from './components/QuranReader';
 import { AudioPlayerBar } from './components/AudioPlayerBar';
+import { CircularDockItem, CircularGlassDock, resolveCircularDockMode } from './components/CircularGlassDock';
 import { AmbientAudioBar } from './components/AmbientAudioBar';
 import { PWAInstallButton, OfflineIndicator } from './components/PWAInstallButton';
 import type { JournalNotePayload } from './components/TadabburModal';
@@ -27,8 +28,25 @@ import type { JournalNote } from './components/QuranJournal';
 import { Reciter, RECITERS_LIST } from './data/reciters';
 import { safeLocalStorage } from './utils/safeStorage';
 import { idbGet, idbSet } from './utils/quranIndexedDb';
-import { BayanUserBackup, READER_PREFS_KEY, sanitizeJournalNotesList } from './utils/userBackup';
+import { BayanUserBackup, buildUserBackupPayload, READER_PREFS_KEY, sanitizeJournalNotesList } from './utils/userBackup';
 import { formatLocalizedDigits, LanguageProvider, useLanguage } from './utils/i18n';
+import { useFirebaseAuth } from './components/FirebaseProvider';
+import { saveUserBackupToCloud } from './data/firestoreCloudSync';
+import { BOOKMARKS_UPDATED_EVENT } from './utils/bookmarksStore';
+import {
+  AUTO_CLOUD_SYNC_EVENT,
+  countDueSrsCards,
+  DailyReminderPrefs,
+  dismissDailyReminderForToday,
+  evaluateDailyReminderStatus,
+  loadAutoCloudSyncEnabled,
+  loadDailyReminderPrefs,
+  markBrowserNotificationSentToday,
+  notifyPersonalDataChanged,
+  PERSONAL_DATA_CHANGED_EVENT,
+  REMINDER_PREFS_EVENT,
+  setLastAutoCloudSyncAt,
+} from './utils/wirdReminders';
 import {
   getDailyWirdSummary,
   KhatmaPlan,
@@ -188,7 +206,7 @@ type ActiveView =
   | 'flutter-arch';
 
 function AppContent() {
-  const { lang, toggleLang, t } = useLanguage();
+  const { lang, dir, toggleLang, t } = useLanguage();
   const [activeView, setActiveView] = useState<ActiveView>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
@@ -250,6 +268,17 @@ function AppContent() {
   const desktopMoreRef = useRef<HTMLDivElement | null>(null);
   const [appTheme, setAppTheme] = useState<AppTheme>(() => loadAppTheme());
   const [savedResumePos, setSavedResumePos] = useState<LastReadingPosition | null>(() => loadLastReadingPosition());
+  const [customDockOrder, setCustomDockOrder] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('bayan_custom_dock_order');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return ['mushaf', 'audio', 'translations', 'ruqyah', 'tajweed', 'khatma', 'memorization', 'mood', 'journal', 'analytics', 'planner', 'kids'];
+  });
+  const [isDockCustomizeOpen, setIsDockCustomizeOpen] = useState<boolean>(false);
 
   // Modals state
   const [tadabburAyah, setTadabburAyah] = useState<Ayah | null>(null);
@@ -292,6 +321,21 @@ function AppContent() {
   const [surahError, setSurahError] = useState<string | null>(null);
   const [plannerToast, setPlannerToast] = useState<string | null>(null);
   const [storageWarning, setStorageWarning] = useState<string | null>(null);
+
+  // Background Cloud Auto-Sync & Daily Wird/Hifz Reminders
+  const { user: cloudUser } = useFirebaseAuth();
+  const [autoCloudSyncEnabled, setAutoCloudSyncEnabled] = useState<boolean>(() =>
+    loadAutoCloudSyncEnabled()
+  );
+  const [reminderPrefs, setReminderPrefs] = useState<DailyReminderPrefs>(() =>
+    loadDailyReminderPrefs()
+  );
+  const [dueHifzCount, setDueHifzCount] = useState<number>(() => countDueSrsCards());
+  const [reminderTick, setReminderTick] = useState<number>(0);
+  const hasMountedPrefsRef = useRef<boolean>(false);
+  const autoSyncDirtyRef = useRef<boolean>(false);
+  const autoSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoSyncInFlightRef = useRef<boolean>(false);
 
   // Sync theme, bookmarks, khatma plan, and storage events
   useEffect(() => {
@@ -346,7 +390,102 @@ function AppContent() {
       isTajweedActive,
       selectedReciterId: selectedReciter.id,
     });
+    if (hasMountedPrefsRef.current) {
+      notifyPersonalDataChanged('prefs');
+    } else {
+      hasMountedPrefsRef.current = true;
+    }
   }, [isTajweedActive, selectedReciter.id]);
+
+  // Listen to auto-sync preference changes and daily reminder schedule
+  useEffect(() => {
+    const refreshReminderState = () => {
+      setReminderPrefs(loadDailyReminderPrefs());
+      setDueHifzCount(countDueSrsCards());
+      setReminderTick((n) => n + 1);
+    };
+    const handleAutoSyncToggle = () => {
+      setAutoCloudSyncEnabled(loadAutoCloudSyncEnabled());
+    };
+    window.addEventListener(REMINDER_PREFS_EVENT, refreshReminderState);
+    window.addEventListener(PERSONAL_KHATMA_EVENT, refreshReminderState);
+    window.addEventListener(PERSONAL_DATA_CHANGED_EVENT, refreshReminderState);
+    window.addEventListener(AUTO_CLOUD_SYNC_EVENT, handleAutoSyncToggle);
+
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      refreshReminderState();
+    }, 60_000);
+
+    return () => {
+      window.removeEventListener(REMINDER_PREFS_EVENT, refreshReminderState);
+      window.removeEventListener(PERSONAL_KHATMA_EVENT, refreshReminderState);
+      window.removeEventListener(PERSONAL_DATA_CHANGED_EVENT, refreshReminderState);
+      window.removeEventListener(AUTO_CLOUD_SYNC_EVENT, handleAutoSyncToggle);
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  // Debounced background cloud sync when signed in & auto-sync enabled
+  useEffect(() => {
+    if (!cloudUser || !cloudUser.emailVerified || !autoCloudSyncEnabled) {
+      if (autoSyncTimerRef.current) {
+        clearTimeout(autoSyncTimerRef.current);
+        autoSyncTimerRef.current = null;
+      }
+      autoSyncDirtyRef.current = false;
+      return;
+    }
+
+    const runCloudSync = async () => {
+      if (!autoSyncDirtyRef.current || autoSyncInFlightRef.current) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      autoSyncDirtyRef.current = false;
+      autoSyncInFlightRef.current = true;
+      try {
+        const summary = await saveUserBackupToCloud(cloudUser.uid, buildUserBackupPayload());
+        setLastAutoCloudSyncAt(summary.exportedAt || new Date().toISOString());
+      } catch {
+        // Non-fatal; next change or manual sync will retry
+      } finally {
+        autoSyncInFlightRef.current = false;
+      }
+    };
+
+    const scheduleSync = () => {
+      autoSyncDirtyRef.current = true;
+      if (autoSyncTimerRef.current) clearTimeout(autoSyncTimerRef.current);
+      autoSyncTimerRef.current = setTimeout(() => {
+        void runCloudSync();
+      }, 10_000);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden' && autoSyncDirtyRef.current) {
+        if (autoSyncTimerRef.current) {
+          clearTimeout(autoSyncTimerRef.current);
+          autoSyncTimerRef.current = null;
+        }
+        void runCloudSync();
+      }
+    };
+
+    window.addEventListener(PERSONAL_DATA_CHANGED_EVENT, scheduleSync);
+    window.addEventListener(PERSONAL_KHATMA_EVENT, scheduleSync);
+    window.addEventListener(BOOKMARKS_UPDATED_EVENT, scheduleSync);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      if (autoSyncTimerRef.current) {
+        clearTimeout(autoSyncTimerRef.current);
+        autoSyncTimerRef.current = null;
+      }
+      window.removeEventListener(PERSONAL_DATA_CHANGED_EVENT, scheduleSync);
+      window.removeEventListener(PERSONAL_KHATMA_EVENT, scheduleSync);
+      window.removeEventListener(BOOKMARKS_UPDATED_EVENT, scheduleSync);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [cloudUser, autoCloudSyncEnabled]);
 
   // Pause main Mushaf audio bar when switching into Kids Hifz view
   useEffect(() => {
@@ -513,6 +652,7 @@ function AppContent() {
     setJournalNotes(updated);
     safeLocalStorage.setJSON('bayan_journal_notes', updated);
     idbSet('user_data', 'bayan_journal_notes', updated).catch(() => {});
+    notifyPersonalDataChanged('journal');
   };
 
   const handleDeleteJournalNote = (ayahId: number) => {
@@ -520,6 +660,7 @@ function AppContent() {
     setJournalNotes(updated);
     safeLocalStorage.setJSON('bayan_journal_notes', updated);
     idbSet('user_data', 'bayan_journal_notes', updated).catch(() => {});
+    notifyPersonalDataChanged('journal');
   };
 
   const handleUpdateJournalNote = (ayahId: number, newText: string) => {
@@ -531,6 +672,7 @@ function AppContent() {
     setJournalNotes(updated);
     safeLocalStorage.setJSON('bayan_journal_notes', updated);
     idbSet('user_data', 'bayan_journal_notes', updated).catch(() => {});
+    notifyPersonalDataChanged('journal');
   };
 
   const handleBackupRestored = (backup: BayanUserBackup) => {
@@ -545,6 +687,9 @@ function AppContent() {
       }
       setPrefsReloadNonce((n) => n + 1);
     }
+    const syncedPlan = loadPersonalKhatmaPlan();
+    setPersonalKhatmaPlan(syncedPlan);
+    window.dispatchEvent(new CustomEvent(PERSONAL_KHATMA_EVENT, { detail: syncedPlan }));
   };
 
   const handleNavigateToAyah = (surahNum: number, ayahNum: number) => {
@@ -613,6 +758,269 @@ function AppContent() {
     saveAppTheme(next);
   };
 
+  useEffect(() => {
+    setIsMushafAudioSheetOpen(false);
+    setIsMobileMoreOpen(false);
+  }, [activeView]);
+
+  const dockMode = resolveCircularDockMode({ activeView, isFullScreenReading });
+  const navAudioProgressPercent =
+    audioDuration > 0
+      ? Math.min(100, Math.max(0, (audioCurrentTime / audioDuration) * 100))
+      : 0;
+  const isLightAppTheme = appTheme === 'light';
+  const navGlassDockClasses = isLightAppTheme
+    ? 'bg-[#FBF7EE]/88 border-[#8A6418]/25 text-[#1B1A17] shadow-[0_12px_36px_rgba(31,58,110,0.14)]'
+    : 'bg-[#10161F]/84 border-[#D9B45A]/28 text-[#E9E3D3] shadow-[0_14px_40px_rgba(0,0,0,0.58)]';
+
+  const navigationDockItems = useMemo<CircularDockItem[]>(() => {
+    const rawItems: Record<string, CircularDockItem> = {
+      mushaf: {
+        id: 'mushaf',
+        label: t('المصحف', "Mus'haf"),
+        title: t('الانتقال إلى المصحف الشريف', "Open Mus'haf Reader"),
+        isActive: activeView === 'mushaf',
+        icon: <BookOpen className="w-4 h-4" />,
+        onClick: () => {
+          setIsMushafAudioSheetOpen(false);
+          setActiveView('mushaf');
+        },
+        onContextMenu: (e) => {
+          e.preventDefault();
+          setIsDockCustomizeOpen(true);
+        },
+      },
+      audio: {
+        id: 'audio',
+        label: t('الصوت', 'Audio'),
+        title: t('إعدادات القارئ والتلاوة والصوت', 'Reciter & audio settings'),
+        isActive: isMushafAudioSheetOpen,
+        icon: <Volume2 className="w-4 h-4" />,
+        onClick: () => setIsMushafAudioSheetOpen((prev) => !prev),
+        onContextMenu: (e) => {
+          e.preventDefault();
+          setIsDockCustomizeOpen(true);
+        },
+      },
+      translations: {
+        id: 'translations',
+        label: t('الترجمات', 'Translate'),
+        title: t('ترجمات معاني القرآن', 'Quran Translations'),
+        isActive: activeView === 'translations',
+        icon: <Globe className="w-4 h-4" />,
+        onClick: () => {
+          setIsMushafAudioSheetOpen(false);
+          setActiveView('translations');
+        },
+        onContextMenu: (e) => {
+          e.preventDefault();
+          setIsDockCustomizeOpen(true);
+        },
+      },
+      ruqyah: {
+        id: 'ruqyah',
+        label: t('الرقية', 'Ruqyah'),
+        title: t('الرقية والأذكار القرآنية', 'Ruqyah & Quranic Supplications'),
+        isActive: activeView === 'ruqyah',
+        icon: <ShieldCheck className="w-4 h-4" />,
+        onClick: () => {
+          setIsMushafAudioSheetOpen(false);
+          setActiveView('ruqyah');
+        },
+        onContextMenu: (e) => {
+          e.preventDefault();
+          setIsDockCustomizeOpen(true);
+        },
+      },
+      tajweed: {
+        id: 'tajweed',
+        label: t('التجويد', 'Tajweed'),
+        title: t('موسوعة التجويد التفاعلية', 'Interactive Tajweed Guide'),
+        isActive: activeView === 'tajweed',
+        icon: <Sparkles className="w-4 h-4" />,
+        onClick: () => {
+          setIsMushafAudioSheetOpen(false);
+          setActiveView('tajweed');
+        },
+        onContextMenu: (e) => {
+          e.preventDefault();
+          setIsDockCustomizeOpen(true);
+        },
+      },
+      khatma: {
+        id: 'khatma',
+        label: t('الختمات', 'Khatma'),
+        title: t('الختمة الجماعية', 'Collective Khatma'),
+        isActive: activeView === 'khatma',
+        icon: <Compass className="w-4 h-4" />,
+        onClick: () => {
+          setIsMushafAudioSheetOpen(false);
+          setActiveView('khatma');
+        },
+        onContextMenu: (e) => {
+          e.preventDefault();
+          setIsDockCustomizeOpen(true);
+        },
+      },
+      memorization: {
+        id: 'memorization',
+        label: t('الحفظ', 'Hifz'),
+        title: t('حلقة الحفظ والتسميع', 'Hifz & Memorization Studio'),
+        isActive: activeView === 'memorization',
+        icon: <Award className="w-4 h-4" />,
+        onClick: () => {
+          setIsMushafAudioSheetOpen(false);
+          setActiveView('memorization');
+        },
+        onContextMenu: (e) => {
+          e.preventDefault();
+          setIsDockCustomizeOpen(true);
+        },
+      },
+      mood: {
+        id: 'mood',
+        label: t('حياتي', 'Mood'),
+        title: t('القرآن حياتي — آيات لقلبك', 'Quran & Mood Explorer'),
+        isActive: activeView === 'mood',
+        icon: <Heart className="w-4 h-4" />,
+        onClick: () => {
+          setIsMushafAudioSheetOpen(false);
+          setActiveView('mood');
+        },
+        onContextMenu: (e) => {
+          e.preventDefault();
+          setIsDockCustomizeOpen(true);
+        },
+      },
+      journal: {
+        id: 'journal',
+        label: t('مفكرتي', 'Notes'),
+        title: t('مفكرتي وعلامات الوقف', 'Reflections & Bookmarks'),
+        isActive: activeView === 'journal',
+        icon: <PenLine className="w-4 h-4" />,
+        onClick: () => {
+          setIsMushafAudioSheetOpen(false);
+          setActiveView('journal');
+        },
+        onContextMenu: (e) => {
+          e.preventDefault();
+          setIsDockCustomizeOpen(true);
+        },
+      },
+      analytics: {
+        id: 'analytics',
+        label: t('السجل', 'Log'),
+        title: t('سجل الختمات والنسخ الاحتياطي', 'Reading Log & Backups'),
+        isActive: activeView === 'analytics',
+        icon: <Calendar className="w-4 h-4" />,
+        onClick: () => {
+          setIsMushafAudioSheetOpen(false);
+          setActiveView('analytics');
+        },
+        onContextMenu: (e) => {
+          e.preventDefault();
+          setIsDockCustomizeOpen(true);
+        },
+      },
+      planner: {
+        id: 'planner',
+        label: t('الورد', 'Wird'),
+        title: t('مخطط الورد اليومي والختمة', 'Daily Wird & Khatma Planner'),
+        isActive: isKhatmaPlannerOpen,
+        icon: <Flame className="w-4 h-4" />,
+        onClick: () => {
+          setIsMushafAudioSheetOpen(false);
+          setPersonalKhatmaPlan(loadPersonalKhatmaPlan());
+          setIsKhatmaPlannerOpen(true);
+        },
+        onContextMenu: (e) => {
+          e.preventDefault();
+          setIsDockCustomizeOpen(true);
+        },
+      },
+      kids: {
+        id: 'kids',
+        label: t('الصغار', 'Kids'),
+        title: t('تحفيظ الصغار التفاعلي', 'Kids Interactive Hifz'),
+        isActive: activeView === 'kids',
+        icon: <Sprout className="w-4 h-4" />,
+        onClick: () => {
+          setIsMushafAudioSheetOpen(false);
+          setActiveView('kids');
+        },
+        onContextMenu: (e) => {
+          e.preventDefault();
+          setIsDockCustomizeOpen(true);
+        },
+      },
+    };
+
+    const orderedIds = [...customDockOrder];
+    Object.keys(rawItems).forEach((id) => {
+      if (!orderedIds.includes(id)) orderedIds.push(id);
+    });
+    return orderedIds.map((id) => rawItems[id]).filter(Boolean);
+  }, [
+    customDockOrder,
+    activeView,
+    isMushafAudioSheetOpen,
+    isKhatmaPlannerOpen,
+    t,
+  ]);
+
+  const reminderEval = useMemo(
+    () =>
+      evaluateDailyReminderStatus({
+        prefs: reminderPrefs,
+        personalPlan: personalKhatmaPlan,
+        dueHifzCount,
+      }),
+    [reminderPrefs, personalKhatmaPlan, dueHifzCount, reminderTick]
+  );
+
+  // Fire local browser notification once per day after scheduled time when granted by user
+  useEffect(() => {
+    if (!reminderEval.shouldFireNotification) return;
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    if (Notification.permission !== 'granted') return;
+
+    const parts: string[] = [];
+    if (reminderEval.remainingWirdPages > 0) {
+      parts.push(
+        t(
+          `تبقى ${formatLocalizedDigits(reminderEval.remainingWirdPages, lang)} صفحة من ورد اليوم`,
+          `${reminderEval.remainingWirdPages} pages left in today's Wird`
+        )
+      );
+    }
+    if (reminderEval.dueHifzCount > 0) {
+      parts.push(
+        t(
+          `${formatLocalizedDigits(reminderEval.dueHifzCount, lang)} آية جاهزة للمراجعة`,
+          `${reminderEval.dueHifzCount} Ayahs due for review`
+        )
+      );
+    }
+    if (parts.length === 0) return;
+
+    try {
+      new Notification(t('تذكير الورد القرآني — بيان', 'Bayan Quran Daily Reminder'), {
+        body: parts.join(' · '),
+        icon: '/pwa-192x192.png',
+        tag: 'bayan-daily-wird',
+      });
+      setReminderPrefs(markBrowserNotificationSentToday());
+    } catch {
+      // Ignore environments where direct Notification constructor is restricted
+    }
+  }, [
+    reminderEval.shouldFireNotification,
+    reminderEval.remainingWirdPages,
+    reminderEval.dueHifzCount,
+    lang,
+    t,
+  ]);
+
   return (
     <div className="min-h-screen bg-[#F6EFDD] dark:bg-[#10161f] text-[#1B1A17] dark:text-[#E9E3D3] flex flex-col font-sans selection:bg-[#D9B45A]/30 selection:text-[#1B1A17] dark:selection:text-[#F6EFDD] transition-colors duration-200">
       <OfflineIndicator />
@@ -635,6 +1043,70 @@ function AppContent() {
           >
             <X className="w-4 h-4" />
           </button>
+        </div>
+      )}
+
+      {/* Actionable Daily Wird & Hifz Review Reminder Bar */}
+      {reminderEval.shouldShowBanner && !isFullScreenReading && (
+        <div
+          role="status"
+          className="bg-[#EFE6D1] dark:bg-[#142038] border-b border-[#8A6418]/30 dark:border-[#D9B45A]/30 px-4 py-2 text-xs text-[#1B1A17] dark:text-[#F6EFDD]"
+        >
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Bell className="w-4 h-4 text-[#8A6418] dark:text-[#D9B45A] shrink-0" />
+              <span className="font-semibold truncate">
+                {t('تذكير وِردك اليومي:', 'Daily Reminder:')}
+              </span>
+              <span className="text-[#5C5549] dark:text-slate-300 tabular-nums">
+                {[
+                  reminderEval.remainingWirdPages > 0
+                    ? t(
+                        `متبقٍّ ${formatLocalizedDigits(reminderEval.remainingWirdPages, lang)} صفحة`,
+                        `${reminderEval.remainingWirdPages} pages left`
+                      )
+                    : null,
+                  reminderEval.dueHifzCount > 0
+                    ? t(
+                        `${formatLocalizedDigits(reminderEval.dueHifzCount, lang)} آية للمراجعة`,
+                        `${reminderEval.dueHifzCount} Ayahs due`
+                      )
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {reminderEval.remainingWirdPages > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setActiveView('mushaf')}
+                  className="px-3 py-1.5 rounded-lg bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] font-bold text-xs cursor-pointer whitespace-nowrap"
+                >
+                  {t('متابعة الورد', 'Read Wird')}
+                </button>
+              )}
+              {reminderEval.dueHifzCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setActiveView('memorization')}
+                  className="px-3 py-1.5 rounded-lg bg-[#D9B45A] hover:bg-[#e3be69] text-[#1B1A17] font-bold text-xs cursor-pointer whitespace-nowrap"
+                >
+                  {t('مراجعة الحفظ', 'Review Hifz')}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setReminderPrefs(dismissDailyReminderForToday())}
+                aria-label={t('إخفاء التذكير لليوم', 'Dismiss reminder for today')}
+                className="p-1.5 rounded-lg text-[#5C5549] dark:text-slate-300 hover:bg-[#E4D7BA] dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -854,6 +1326,28 @@ function AppContent() {
                               );
                             })}
                           </div>
+
+                          <div className="pt-1.5 mt-1 border-t border-[#D9B45A]/20 dark:border-slate-800">
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setIsDesktopMoreOpen(false);
+                                setIsDockCustomizeOpen(true);
+                              }}
+                              className="w-full text-start p-2 rounded-xl flex items-center gap-2.5 text-[#1B1A17] dark:text-[#E9E3D3] hover:bg-[#EFE6D1] dark:hover:bg-slate-800/80 transition-colors cursor-pointer text-xs font-bold"
+                            >
+                              <span className="w-8 h-8 rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-400 flex items-center justify-center shrink-0 border border-amber-500/20">
+                                <Settings className="w-4 h-4" />
+                              </span>
+                              <div>
+                                <div>{t('ترتيب وتخصيص الشريط الدائري', 'Customize Circular Dock')}</div>
+                                <div className="text-[10px] text-[#5C5549] dark:text-slate-400 font-normal">
+                                  {t('رتّب الأقسام المفضلة لتظهر في المقدمة', 'Arrange favorite sections upfront')}
+                                </div>
+                              </div>
+                            </button>
+                          </div>
                         </div>
                       )}
                     </>
@@ -961,6 +1455,8 @@ function AppContent() {
           ? 'p-0 max-w-full m-0'
           : activeView === 'mushaf'
           ? 'p-0 lg:max-w-7xl lg:px-5 lg:py-4 lg:pb-24'
+          : dockMode === 'navigation'
+          ? 'max-w-7xl p-3 sm:p-5 pb-28'
           : isAudioBarVisible
           ? 'max-w-7xl p-3 sm:p-5 pb-32 md:pb-24 lg:pb-20'
           : 'max-w-7xl p-3 sm:p-5 pb-24 lg:pb-12'
@@ -1087,6 +1583,7 @@ function AppContent() {
                 onOpenAudioSheet={() => setIsMushafAudioSheetOpen((prev) => !prev)}
                 isAudioSheetOpen={isMushafAudioSheetOpen}
                 savedResumePos={savedResumePos}
+                onCustomizeDock={() => setIsDockCustomizeOpen(true)}
               />
             ) : null}
           </div>
@@ -1280,15 +1777,56 @@ function AppContent() {
               ? (nextSurahNumber) => handlePlayAyahAudio(1, nextSurahNumber)
               : undefined
           }
-          mushafSheetMode={activeView === 'mushaf'}
+          mushafSheetMode={dockMode !== 'hidden'}
           isMushafSheetOpen={isMushafAudioSheetOpen}
           onCloseMushafSheet={() => setIsMushafAudioSheetOpen(false)}
           isChromeHidden={isFullScreenReading}
         />
       )}
 
-      {/* Mobile Bottom Navigation Bar (Hidden in full-screen reading, desktop, and in Mushaf view where Floating Glass Dock is active) */}
-      {!isFullScreenReading && activeView !== 'mushaf' && (
+      {/* Unified Circular Glass Dock across Reading, Reference & Tracker Sections */}
+      {dockMode === 'navigation' && (
+        <CircularGlassDock
+          items={navigationDockItems}
+          activeItemId={activeView}
+          isLightSurface={isLightAppTheme}
+          surfaceClasses={navGlassDockClasses}
+          dir={dir}
+          lang={lang}
+          ariaLabel={t('التنقل السريع الدائري بين الأقسام', 'Quick circular section navigation')}
+          trackAriaLabel={t(
+            'أقسام تطبيق بيان الدائرية — اسحب يميناً أو يساراً للتبديل بين الأقسام',
+            'Rotating Bayan sections — swipe left or right to switch sections'
+          )}
+          prevLabel={t('الأقسام السابقة', 'Previous sections')}
+          nextLabel={t('المزيد من الأقسام', 'More sections')}
+          showAudioProgress={isPlayingAudio}
+          audioProgressPercent={navAudioProgressPercent}
+          primaryCta={{
+            label: t('تلاوة', 'Recite'),
+            title: t('تشغيل أو إيقاف التلاوة الصوتية (زر يمين لخيارات القارئ)', 'Play or pause audio recitation (right-click for reciter sheet)'),
+            isActive: isPlayingAudio || isMushafAudioSheetOpen,
+            icon: isPlayingAudio ? (
+              <Pause className="w-4 h-4 fill-current" />
+            ) : (
+              <Play className={`w-4 h-4 ${isLightAppTheme ? 'text-[#1F3A6E]' : 'text-[#D9B45A]'}`} />
+            ),
+            onClick: () => {
+              const next = !isPlayingAudio;
+              setIsPlayingAudio(next);
+              if (next) setIsAudioBarVisible(true);
+            },
+            onContextMenu: (e) => {
+              e.preventDefault();
+              setIsMushafAudioSheetOpen((prev) => !prev);
+            },
+          }}
+          onCustomize={() => setIsDockCustomizeOpen(true)}
+        />
+      )}
+
+      {/* Mobile Bottom Navigation Bar (Only active in protected studio/kids modes where Circular Dock is hidden) */}
+      {!isFullScreenReading && dockMode === 'hidden' && (
         <nav
           aria-label={t('التنقل السفلي', 'Bottom navigation')}
           className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#FBF7EE]/95 dark:bg-[#0d121a]/95 border-t border-[#D9B45A]/25 dark:border-slate-800 backdrop-blur-xl shadow-2xl flex items-center justify-around px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] select-none"
@@ -1540,6 +2078,17 @@ function AppContent() {
                 >
                   <Maximize2 className="w-3.5 h-3.5" />
                   <span>{t('ملء الشاشة', 'Fullscreen')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMobileMoreOpen(false);
+                    setIsDockCustomizeOpen(true);
+                  }}
+                  className="min-h-[36px] py-1 px-3 rounded-xl bg-[#EFE6D1] dark:bg-slate-800 border border-[#8A6418]/30 dark:border-slate-700 text-[#1B1A17] dark:text-[#F6EFDD] font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Settings className="w-3.5 h-3.5 text-[#8A6418] dark:text-[#D9B45A]" />
+                  <span>{t('ترتيب الشريط', 'Reorder Dock')}</span>
                 </button>
               </div>
             </div>
@@ -1841,6 +2390,156 @@ function AppContent() {
         <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 bg-[#FBF7EE] dark:bg-[#10161f] border border-[#D9B45A]/50 text-[#1B1A17] dark:text-[#F6EFDD] px-5 py-3 rounded-2xl shadow-2xl flex items-center gap-3 text-xs sm:text-sm tabular-nums animate-in fade-in slide-in-from-top-2">
           <Sparkles className="w-4 h-4 text-[#8A6418] dark:text-[#D9B45A] shrink-0" />
           <span>{plannerToast}</span>
+        </div>
+      )}
+
+      {/* Dock Customization Modal */}
+      {isDockCustomizeOpen && (
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
+          <div className="relative w-full max-w-lg bg-[#FBF7EE] dark:bg-slate-900 border border-[#8A6418]/30 dark:border-slate-800 rounded-3xl shadow-2xl p-5 sm:p-6 space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-[#8A6418]/15 dark:border-slate-800">
+              <div className="flex items-center gap-2 text-[#8A6418] dark:text-[#d9b45a] font-bold">
+                <Settings className="w-5 h-5" />
+                <h3 className="text-base sm:text-lg text-[#1B1A17] dark:text-white">
+                  {t('تخصيص وترتيب الشريط الدائري السفلي', 'Customize & Reorder Circular Dock')}
+                </h3>
+              </div>
+              <button
+                type="button"
+                aria-label={t('إغلاق', 'Close')}
+                onClick={() => setIsDockCustomizeOpen(false)}
+                className="min-h-[36px] min-w-[36px] p-1 text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white rounded-xl hover:bg-[#EFE6D1] dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-[#5C5549] dark:text-slate-300 leading-relaxed">
+              {t(
+                'رتّب الأقسام بحسب أولوياتك. الأقسام الـ 4 الأولى تظهر مباشرة في الشريط عند فتح التطبيق دون الحاجة للسحب، ويمكنك تدوير باقي الأقسام بالسحب يميناً ويساراً.',
+                'Arrange sections by your priority. The first 4 sections appear upfront when opening the app, and you can rotate the rest by swiping left and right.'
+              )}
+            </p>
+
+            <div className="space-y-2 max-h-[52vh] overflow-y-auto pr-1">
+              {navigationDockItems.map((item, idx) => {
+                const isUpfrontSlot = idx < 4;
+                return (
+                  <div
+                    key={item.id}
+                    className={`flex items-center justify-between p-3 rounded-2xl border transition-all ${
+                      isUpfrontSlot
+                        ? 'bg-[#EFE6D1]/70 dark:bg-slate-900/90 border-[#8A6418]/35 dark:border-[#D9B45A]/35 shadow-xs'
+                        : 'bg-white dark:bg-slate-950 border-[#8A6418]/15 dark:border-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className={`w-7 h-7 rounded-xl font-bold text-xs flex items-center justify-center font-mono tabular-nums shrink-0 ${
+                        isUpfrontSlot
+                          ? 'bg-[#1F3A6E] text-white dark:bg-[#D9B45A] dark:text-[#1B1A17]'
+                          : 'bg-[#1F3A6E]/10 dark:bg-[#1f3a6e]/40 text-[#1F3A6E] dark:text-[#f6efdd] border border-[#1F3A6E]/20'
+                      }`}>
+                        {formatLocalizedDigits(idx + 1, lang)}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[#1B1A17] dark:text-slate-100 font-bold text-xs sm:text-sm truncate">
+                            {item.label}
+                          </span>
+                          {isUpfrontSlot && (
+                            <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-[#D9B45A]/25 text-[#8A6418] dark:text-[#D9B45A] shrink-0">
+                              {t('في المقدمة', 'Upfront')}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {idx > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const newOrder = [...navigationDockItems.map(i => i.id)];
+                            const [moved] = newOrder.splice(idx, 1);
+                            newOrder.unshift(moved);
+                            setCustomDockOrder(newOrder);
+                            try {
+                              localStorage.setItem('bayan_custom_dock_order', JSON.stringify(newOrder));
+                            } catch {}
+                          }}
+                          aria-label={t('نقل للمقدمة الأولى', 'Move to top')}
+                          title={t('نقل للمركز الأول فوراً', 'Move to first slot')}
+                          className="min-h-[34px] px-2 rounded-xl bg-white dark:bg-slate-800 border border-[#8A6418]/20 dark:border-slate-700 text-[#1F3A6E] dark:text-[#D9B45A] hover:bg-[#EFE6D1] dark:hover:bg-slate-700 text-xs font-bold flex items-center justify-center cursor-pointer"
+                        >
+                          {t('الأول', 'Top')}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => {
+                          const newOrder = [...navigationDockItems.map(i => i.id)];
+                          const temp = newOrder[idx];
+                          newOrder[idx] = newOrder[idx - 1];
+                          newOrder[idx - 1] = temp;
+                          setCustomDockOrder(newOrder);
+                          try {
+                            localStorage.setItem('bayan_custom_dock_order', JSON.stringify(newOrder));
+                          } catch {}
+                        }}
+                        aria-label={t('تحريك لأعلى', 'Move Up')}
+                        className="min-h-[34px] min-w-[34px] p-1.5 rounded-xl bg-[#EFE6D1] dark:bg-slate-800 disabled:opacity-30 text-[#1B1A17] dark:text-slate-200 hover:bg-[#E4D7BA] dark:hover:bg-slate-700 flex items-center justify-center cursor-pointer font-bold"
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === navigationDockItems.length - 1}
+                        onClick={() => {
+                          const newOrder = [...navigationDockItems.map(i => i.id)];
+                          const temp = newOrder[idx];
+                          newOrder[idx] = newOrder[idx + 1];
+                          newOrder[idx + 1] = temp;
+                          setCustomDockOrder(newOrder);
+                          try {
+                            localStorage.setItem('bayan_custom_dock_order', JSON.stringify(newOrder));
+                          } catch {}
+                        }}
+                        aria-label={t('تحريك لأسفل', 'Move Down')}
+                        className="min-h-[34px] min-w-[34px] p-1.5 rounded-xl bg-[#EFE6D1] dark:bg-slate-800 disabled:opacity-30 text-[#1B1A17] dark:text-slate-200 hover:bg-[#E4D7BA] dark:hover:bg-slate-700 flex items-center justify-center cursor-pointer font-bold"
+                      >
+                        ↓
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="pt-2 border-t border-[#8A6418]/15 dark:border-slate-800 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const defaultOrder = ['mushaf', 'audio', 'translations', 'ruqyah', 'tajweed', 'khatma', 'memorization', 'mood', 'journal', 'analytics', 'planner', 'kids'];
+                  setCustomDockOrder(defaultOrder);
+                  try {
+                    localStorage.setItem('bayan_custom_dock_order', JSON.stringify(defaultOrder));
+                  } catch {}
+                }}
+                className="min-h-[38px] py-2 px-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 font-semibold text-xs border border-amber-400/40 cursor-pointer"
+              >
+                {t('إعادة ضبط الافتراضي', 'Reset Default')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsDockCustomizeOpen(false)}
+                className="min-h-[38px] py-2 px-5 rounded-xl bg-[#1f3a6e] hover:bg-[#274888] text-white font-semibold text-xs cursor-pointer"
+              >
+                {t('تم', 'Done')}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

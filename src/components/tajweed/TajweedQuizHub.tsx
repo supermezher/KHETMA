@@ -16,10 +16,13 @@ import { safeLocalStorage } from '../../utils/safeStorage';
 import { formatLocalizedDigits, useLanguage } from '../../utils/i18n';
 import {
   evaluateRecitationAgainstAyah,
-  getSpeechRecognitionConstructor,
   RecitationEvaluationResult,
-  SpeechRecognitionLike,
 } from '../../utils/recitationMatcher';
+import {
+  isSmartVoiceSupported,
+  startVoiceRecitationSession,
+  VoiceRecitationSessionHandle,
+} from '../../utils/voiceRecitationSession';
 import { AudioLevelMeter } from '../AudioLevelMeter';
 import {
   Award,
@@ -112,15 +115,17 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
   const [audioError, setAudioError] = useState<string | null>(null);
 
   // Live vocal recitation check + local MediaRecorder on spot-word questions (aligned with MemorizationMode)
-  const [isSpeechSupported] = useState<boolean>(() => Boolean(getSpeechRecognitionConstructor()));
+  const [isSpeechSupported] = useState<boolean>(() => isSmartVoiceSupported());
   const [isMicSupported] = useState<boolean>(() =>
     typeof navigator !== 'undefined' &&
     Boolean(navigator.mediaDevices?.getUserMedia) &&
     typeof MediaRecorder !== 'undefined'
   );
-  const voiceRef = useRef<SpeechRecognitionLike | null>(null);
-  const voiceIntentStopRef = useRef<boolean>(false);
+  const voiceSessionRef = useRef<VoiceRecitationSessionHandle | null>(null);
   const [isVoiceActive, setIsVoiceActive] = useState<boolean>(false);
+  const [isAnalyzingVoice, setIsAnalyzingVoice] = useState<boolean>(false);
+  const [isSpeechDetected, setIsSpeechDetected] = useState<boolean>(false);
+  const [voiceMediaStream, setVoiceMediaStream] = useState<MediaStream | null>(null);
   const [voiceEval, setVoiceEval] = useState<RecitationEvaluationResult | null>(null);
   const [voiceTranscript, setVoiceTranscript] = useState<string>('');
   const [voiceFeedback, setVoiceFeedback] = useState<string | null>(null);
@@ -148,24 +153,18 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
   const currentQuestion: TajweedQuizQuestion | undefined =
     filteredQuestions[Math.min(currentIdx, Math.max(0, filteredQuestions.length - 1))];
 
-  const stopQuizVoice = () => {
-    voiceIntentStopRef.current = true;
-    if (voiceRef.current) {
-      voiceRef.current.onresult = null;
-      voiceRef.current.onerror = null;
-      voiceRef.current.onend = null;
-      try {
-        if (typeof voiceRef.current.abort === 'function') {
-          voiceRef.current.abort();
-        } else {
-          voiceRef.current.stop();
-        }
-      } catch {
-        // Ignore stop/abort error
-      }
-      voiceRef.current = null;
+  const stopQuizVoice = (silent = true) => {
+    if (voiceSessionRef.current) {
+      const session = voiceSessionRef.current;
+      voiceSessionRef.current = null;
+      session.stop(silent);
     }
-    setIsVoiceActive(false);
+    if (silent) {
+      setIsVoiceActive(false);
+      setIsAnalyzingVoice(false);
+      setIsSpeechDetected(false);
+      setVoiceMediaStream(null);
+    }
   };
 
   const cleanupSelfRecording = (clearUrl = false) => {
@@ -274,12 +273,11 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
   const handleToggleSpotVoice = (question: TajweedQuizQuestion) => {
     if (!question.spotAyah) return;
     if (isVoiceActive) {
-      stopQuizVoice();
+      stopQuizVoice(false);
       return;
     }
 
-    const SpeechCtor = getSpeechRecognitionConstructor();
-    if (!SpeechCtor) {
+    if (!isSmartVoiceSupported()) {
       setVoiceFeedback(
         isEnglish
           ? 'Your browser does not support live recitation check; use "Record & Compare" instead.'
@@ -288,41 +286,36 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
       return;
     }
 
-    try {
-      onPauseAudio?.();
-      stopQuizVoice();
-      cleanupSelfRecording(false);
-      if (audioRef.current) {
-        audioRef.current.pause();
-        setIsPlayingAudio(false);
-      }
+    onPauseAudio?.();
+    stopQuizVoice(true);
+    cleanupSelfRecording(false);
+    if (audioRef.current) {
+      audioRef.current.pause();
+      setIsPlayingAudio(false);
+    }
 
-      voiceIntentStopRef.current = false;
-      setVoiceFeedback(null);
-      setVoiceTranscript('');
+    setVoiceFeedback(null);
+    setVoiceTranscript('');
+    setIsAnalyzingVoice(false);
+    setIsSpeechDetected(false);
+    setVoiceMediaStream(null);
 
-      const expectedWords = question.spotAyah.uthmani.trim().split(/\s+/).filter(Boolean);
-      const recognition = new SpeechCtor();
-      recognition.lang = 'ar-SA';
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.maxAlternatives = 1;
+    const expectedWords = question.spotAyah.uthmani.trim().split(/\s+/).filter(Boolean);
+    const targetIndices = question.spotAyah.targetWordIndices || [];
+    setVoiceEval(evaluateRecitationAgainstAyah(expectedWords, ''));
+    setIsVoiceActive(true);
 
-      recognition.onresult = (ev) => {
-        const parts: string[] = [];
-        for (let i = 0; i < ev.results.length; i++) {
-          const item = ev.results[i];
-          if (item && item[0]?.transcript) {
-            parts.push(item[0].transcript);
-          }
-        }
-        const combined = parts.join(' ').trim();
-        setVoiceTranscript(combined);
+    const session = startVoiceRecitationSession({
+      isEnglish: isEnglishRef.current,
+      onAnalyzingChange: (analyzing) => setIsAnalyzingVoice(analyzing),
+      onSpeechDetected: (detected) => setIsSpeechDetected(detected),
+      onMediaStream: (stream) => setVoiceMediaStream(stream),
+      onTranscript: ({ liveTranscript }) => {
+        setVoiceTranscript(liveTranscript);
 
-        const res = evaluateRecitationAgainstAyah(expectedWords, combined);
+        const res = evaluateRecitationAgainstAyah(expectedWords, liveTranscript);
         setVoiceEval(res);
 
-        const targetIndices = question.spotAyah?.targetWordIndices || [];
         const hitTarget = targetIndices.some((idx) => res.matchedRawIndices.includes(idx));
         if (res.isComplete || (hitTarget && res.accuracyPercent >= 75)) {
           setVoiceFeedback(
@@ -330,85 +323,26 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
               ? 'Excellent! Both the Ayah and target Tajweed word were articulated clearly.'
               : 'ممتاز! نُطقت الآية والكلمة موضع الحكم بوضوح.'
           );
-          voiceIntentStopRef.current = true;
-          try {
-            recognition.stop();
-          } catch {
-            // Ignore stop race
+          if (voiceSessionRef.current) {
+            const activeSession = voiceSessionRef.current;
+            voiceSessionRef.current = null;
+            activeSession.completeAndStop();
           }
-          voiceRef.current = null;
-          setIsVoiceActive(false);
         }
-      };
-
-      recognition.onerror = (ev) => {
-        if (voiceIntentStopRef.current) {
-          setIsVoiceActive(false);
-          return;
-        }
-        const en = isEnglishRef.current;
-        const code = ev?.error || '';
-        if (code === 'not-allowed' || code === 'service-not-allowed') {
-          setVoiceFeedback(
-            en
-              ? 'Please allow microphone access in your browser settings.'
-              : 'يرجى السماح بصلاحية الميكروفون من إعدادات المتصفح.'
-          );
-        } else if (code === 'no-speech') {
-          setVoiceFeedback(
-            en
-              ? 'No clear voice detected; move closer to the microphone and recite.'
-              : 'لم يُلتقط صوت واضح؛ اقترب من الميكروفون وابدأ القراءة.'
-          );
-        } else if (code === 'network') {
-          setVoiceFeedback(
-            en
-              ? 'Voice recognition requires internet access; use "Record & Compare" locally.'
-              : 'تتعذر خدمة التعرف الصوتي دون إنترنت؛ استخدم «سجّل وقارن» لسماع نطقك.'
-          );
-        } else if (code === 'audio-capture') {
-          setVoiceFeedback(
-            en
-              ? 'No active microphone was detected on this device.'
-              : 'تعذر العثور على ميكروفون متاح في هذا الجهاز.'
-          );
-        } else if (code === 'aborted') {
-          setVoiceFeedback(
-            en
-              ? 'Microphone session stopped; tap "Read Ayah Aloud" to try again.'
-              : 'توقفت جلسة الميكروفون؛ اضغط «اقرأ الآية بصوتك» لإعادة المحاولة.'
-          );
-        } else {
-          setVoiceFeedback(
-            en
-              ? 'Unable to continue voice recognition; try again or use "Record & Compare".'
-              : 'تعذر متابعة التقاط الصوت؛ حاول مرة أخرى أو استخدم «سجّل وقارن».'
-          );
-        }
-        voiceRef.current = null;
+      },
+      onError: (msg) => {
+        setVoiceFeedback(msg);
+      },
+      onEnd: () => {
+        voiceSessionRef.current = null;
         setIsVoiceActive(false);
-      };
+        setIsAnalyzingVoice(false);
+        setIsSpeechDetected(false);
+        setVoiceMediaStream(null);
+      },
+    });
 
-      recognition.onend = () => {
-        if (!voiceIntentStopRef.current) {
-          voiceRef.current = null;
-          setIsVoiceActive(false);
-        }
-      };
-
-      voiceRef.current = recognition;
-      setVoiceEval(evaluateRecitationAgainstAyah(expectedWords, ''));
-      recognition.start();
-      setIsVoiceActive(true);
-    } catch {
-      voiceRef.current = null;
-      setIsVoiceActive(false);
-      setVoiceFeedback(
-        isEnglish
-          ? 'Could not start live microphone check; use "Record & Compare" instead.'
-          : 'تعذر بدء الميكروفون المباشر حالياً؛ يمكنك استخدام زر «سجّل وقارن».'
-      );
-    }
+    voiceSessionRef.current = session;
   };
 
   const handleToggleSelfRecording = async () => {
@@ -948,7 +882,14 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
                     <div className="flex items-center gap-2.5 min-w-0">
                       <AudioLevelMeter
                         isActive={isVoiceActive || isRecordingSelf}
-                        mediaStream={isRecordingSelf ? activeMediaStream : null}
+                        mediaStream={
+                          isRecordingSelf
+                            ? activeMediaStream
+                            : isVoiceActive
+                            ? voiceMediaStream
+                            : null
+                        }
+                        isSpeechDetected={isVoiceActive && isSpeechDetected}
                         activitySeed={voiceTranscript.length}
                         tone={isRecordingSelf ? 'rose' : 'gold'}
                       />
@@ -957,6 +898,8 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
                           ? voiceFeedback
                           : isRecordingSelf
                           ? (isEnglish ? 'Recording your recitation…' : 'جارٍ تسجيل تلاوتك…')
+                          : isVoiceActive && isAnalyzingVoice
+                          ? (isEnglish ? 'Analyzing your recitation…' : 'جارٍ تحليل تلاوتك بالصوت…')
                           : voiceTranscript
                           ? (isEnglish ? `Heard: “${voiceTranscript}”` : `ما سُمع: «${voiceTranscript}»`)
                           : (isEnglish ? 'Listening… please recite the Ayah now' : 'أصغي لتلاوتك… تفضل بقراءة الآية الآن')}

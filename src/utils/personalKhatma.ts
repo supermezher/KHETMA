@@ -2,6 +2,7 @@ import { SURAHS_LIST } from '../data/quranMetadata';
 import { safeLocalStorage } from './safeStorage';
 import type { PartClaim } from '../data/khatmaApiService';
 import type { AppLanguage } from './i18n';
+import { notifyPersonalDataChanged } from './wirdReminders';
 
 export const PERSONAL_KHATMA_STORAGE_KEY = 'bayan_khatma_plan';
 export const PERSONAL_KHATMA_EVENT = 'bayan:khatma-plan-updated';
@@ -410,6 +411,7 @@ export function savePersonalKhatmaPlan(plan: KhatmaPlan, todayDate: Date = new D
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
     window.dispatchEvent(new CustomEvent(PERSONAL_KHATMA_EVENT, { detail: normalized }));
   }
+  notifyPersonalDataChanged('khatma');
   return normalized;
 }
 
@@ -418,6 +420,7 @@ export function clearPersonalKhatmaPlan(): void {
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
     window.dispatchEvent(new CustomEvent(PERSONAL_KHATMA_EVENT, { detail: null }));
   }
+  notifyPersonalDataChanged('khatma');
 }
 
 export interface DailyWirdSummary {

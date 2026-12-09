@@ -1,6 +1,7 @@
 import { SURAHS_LIST } from '../data/quranMetadata';
 import { safeLocalStorage } from './safeStorage';
 import type { AppLanguage } from './i18n';
+import { notifyPersonalDataChanged } from './wirdReminders';
 
 export const BOOKMARK_KEY_PREFIX = 'bayan_bookmark_';
 export const BOOKMARKS_META_STORAGE_KEY = 'bayan_bookmarks_meta_v1';
@@ -101,6 +102,7 @@ function emitBookmarksUpdated(list: SavedBookmarkEntry[]) {
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
     window.dispatchEvent(new CustomEvent(BOOKMARKS_UPDATED_EVENT, { detail: list }));
   }
+  notifyPersonalDataChanged('bookmarks');
 }
 
 /**

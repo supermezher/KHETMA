@@ -34,6 +34,9 @@ import {
   Radio,
   KeyRound,
   LogOut,
+  Cloud,
+  CloudUpload,
+  LogIn,
 } from 'lucide-react';
 import { SURAHS_LIST, getSurahDisplayName, getSurahFullTitle } from '../data/quranMetadata';
 import {
@@ -46,11 +49,12 @@ import {
 import { RECITERS_LIST, getAyahAudioUrl, getReciterDisplayName } from '../data/reciters';
 import { getCachedAudioBlobUrl } from '../utils/audioOfflineCache';
 import { getSpokenWordRawIndices } from '../utils/tajweedParser';
+import { evaluateRecitationAgainstAyah } from '../utils/recitationMatcher';
 import {
-  evaluateRecitationAgainstAyah,
-  getSpeechRecognitionConstructor,
-  SpeechRecognitionLike,
-} from '../utils/recitationMatcher';
+  isSmartVoiceSupported,
+  startVoiceRecitationSession,
+  VoiceRecitationSessionHandle,
+} from '../utils/voiceRecitationSession';
 import { toArabicIndic } from './khatma/KhatmaRing';
 import { AudioLevelMeter } from './AudioLevelMeter';
 import { formatLocalizedDigits, useLanguage } from '../utils/i18n';
@@ -88,10 +92,13 @@ import {
   RemoteVoiceSubmission,
   blobToDataUrl,
   createRemoteKidsCircleApi,
+  evaluateKidVoiceSubmissionApi,
   fetchRemoteCircleAsAdminApi,
   fetchRemoteCircleAsKidApi,
+  getSavedSupervisorAdminKey,
   joinRemoteKidsCircleApi,
   loadSupervisorCircleSession,
+  restoreRemoteKidsCircleApi,
   reviewKidVoiceSubmissionApi,
   saveSupervisorCircleSession,
   submitKidVoiceRecitationApi,
@@ -99,6 +106,13 @@ import {
   updateRemoteKidWirdApi,
   verifyRemoteCircleAdminApi,
 } from '../data/kidsCircleApiService';
+import { useFirebaseAuth } from './FirebaseProvider';
+import {
+  CloudKidsCircleSummary,
+  loadCloudKidsCircleDetail,
+  loadCloudKidsCircles,
+  saveKidsCircleToCloud,
+} from '../data/firestoreCloudSync';
 
 type PromptPhase = 'idle' | 'listening' | 'repeating' | 'celebrating';
 
@@ -183,14 +197,17 @@ export const KidsHifzSection: React.FC = () => {
   const [isSendingSubmission, setIsSendingSubmission] = useState<boolean>(false);
   const [submissionNotice, setSubmissionNotice] = useState<string | null>(null);
 
-  // Kid Smart Voice Check (Arabic SpeechRecognition)
-  const [isVoiceCheckSupported] = useState<boolean>(() => Boolean(getSpeechRecognitionConstructor()));
+  // Kid Smart Voice Check (Web SpeechRecognition + cross-browser Mic Transcription fallback)
+  const [isVoiceCheckSupported] = useState<boolean>(() => isSmartVoiceSupported());
   const [isKidVoiceChecking, setIsKidVoiceChecking] = useState<boolean>(false);
+  const [isAnalyzingKidVoice, setIsAnalyzingKidVoice] = useState<boolean>(false);
+  const [isKidSpeechDetected, setIsKidSpeechDetected] = useState<boolean>(false);
+  const [kidVoiceMediaStream, setKidVoiceMediaStream] = useState<MediaStream | null>(null);
   const [kidVoiceMatchedSet, setKidVoiceMatchedSet] = useState<Set<number>>(() => new Set());
+  const [kidVoiceInterimSet, setKidVoiceInterimSet] = useState<Set<number>>(() => new Set());
   const [kidVoiceAccuracy, setKidVoiceAccuracy] = useState<number | null>(null);
   const [kidVoiceTranscript, setKidVoiceTranscript] = useState<string>('');
-  const kidSpeechRecRef = useRef<SpeechRecognitionLike | null>(null);
-  const kidSpeechIntentStopRef = useRef<boolean>(false);
+  const kidVoiceSessionRef = useRef<VoiceRecitationSessionHandle | null>(null);
   const kidSpeechContextRef = useRef<{
     surahNumber: number;
     ayahNumber: number;
@@ -238,6 +255,19 @@ export const KidsHifzSection: React.FC = () => {
   const [activeSupStream, setActiveSupStream] = useState<MediaStream | null>(null);
   const [supervisorAudioDraftMap, setSupervisorAudioDraftMap] = useState<Record<string, string>>({});
   const [reviewingSubId, setReviewingSubId] = useState<string | null>(null);
+  const [evaluatingSubId, setEvaluatingSubId] = useState<string | null>(null);
+
+  // Firebase Cloud Persistence for Supervisor Circles
+  const {
+    user: cloudUser,
+    isSigningIn: isCloudSigningIn,
+    authError: cloudAuthError,
+    signInWithGoogle,
+    signOutUser,
+  } = useFirebaseAuth();
+  const [cloudCircles, setCloudCircles] = useState<CloudKidsCircleSummary[]>([]);
+  const [isCloudSyncing, setIsCloudSyncing] = useState<boolean>(false);
+  const [cloudSyncNotice, setCloudSyncNotice] = useState<string | null>(null);
 
   // Refs for clean timers and audio
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -309,22 +339,151 @@ export const KidsHifzSection: React.FC = () => {
     }
   };
 
-  const stopKidVoiceCheck = (clearProgress = false) => {
-    kidSpeechIntentStopRef.current = true;
-    if (kidSpeechRecRef.current) {
-      try {
-        kidSpeechRecRef.current.onresult = null;
-        kidSpeechRecRef.current.onerror = null;
-        kidSpeechRecRef.current.onend = null;
-        kidSpeechRecRef.current.stop();
-      } catch {
-        // Ignore stopped SpeechRecognition
-      }
-      kidSpeechRecRef.current = null;
+  // Load cloud-saved Kids Circles when supervisor signs in with Google
+  useEffect(() => {
+    if (!cloudUser) {
+      setCloudCircles([]);
+      return;
     }
-    setIsKidVoiceChecking(false);
+    let cancelled = false;
+    void loadCloudKidsCircles(cloudUser.uid)
+      .then((list) => {
+        if (!cancelled) setCloudCircles(list);
+      })
+      .catch(() => {
+        // Non-fatal if offline
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [cloudUser]);
+
+  const handleSyncActiveCircleToCloud = async (
+    targetSession?: RemoteCircleSupervisorSession | null,
+    kidsOverride?: RemoteKidsMember[],
+    subsOverride?: RemoteVoiceSubmission[]
+  ) => {
+    const sess = targetSession ?? supervisorSession;
+    if (!cloudUser || !sess) return;
+    setIsCloudSyncing(true);
+    setCloudSyncNotice(null);
+    setRemoteError(null);
+    try {
+      await saveKidsCircleToCloud({
+        ownerId: cloudUser.uid,
+        circleCode: sess.circleCode,
+        title: sess.title,
+        supervisorName: sess.supervisorName,
+        kids: kidsOverride ?? remoteCircleKids,
+        submissions: subsOverride ?? remoteSubmissions,
+      });
+      const updatedList = await loadCloudKidsCircles(cloudUser.uid);
+      setCloudCircles(updatedList);
+      setCloudSyncNotice(
+        tr(
+          `تم حفظ حلقة «${sess.title}» (${sess.circleCode}) في السحابة الدائمة بنجاح.`,
+          `Saved "${sess.title}" (${sess.circleCode}) to cloud storage.`
+        )
+      );
+    } catch {
+      setRemoteError(
+        tr(
+          'تعذر حفظ بيانات الحلقة في السحابة حالياً؛ تأكد من توثيق حساب Google واتصال الإنترنت.',
+          'Could not save circle to cloud right now; verify your Google sign-in and connection.'
+        )
+      );
+    } finally {
+      setIsCloudSyncing(false);
+    }
+  };
+
+  const handleOpenOrRestoreCloudCircle = async (c: CloudKidsCircleSummary) => {
+    setRemoteError(null);
+    setRemoteSuccessMsg(null);
+    setCloudSyncNotice(null);
+    setIsCloudSyncing(true);
+    try {
+      const savedKey = getSavedSupervisorAdminKey(c.circleCode);
+      if (savedKey) {
+        try {
+          const verified = await verifyRemoteCircleAdminApi(c.circleCode, savedKey);
+          const sess: RemoteCircleSupervisorSession = {
+            circleCode: verified.circleCode,
+            adminKey: savedKey,
+            title: verified.title,
+            supervisorName: verified.supervisorName,
+          };
+          saveSupervisorCircleSession(sess);
+          setSupervisorSession(sess);
+          await refreshSupervisorCircle(sess, false);
+          return;
+        } catch {
+          // Circle may have expired/restarted on server; check preview below
+        }
+      }
+
+      const previewRes = await fetch(`/api/kids-circle/${encodeURIComponent(c.circleCode)}`);
+      if (previewRes.status === 404) {
+        const detail = await loadCloudKidsCircleDetail(c.circleCode);
+        if (!detail) {
+          setRemoteError(tr('تعذر العثور على تفاصيل الحلقة في السحابة.', 'Could not find circle details in cloud.'));
+          return;
+        }
+        const restored = await restoreRemoteKidsCircleApi({
+          circleCode: detail.circleCode,
+          title: detail.title,
+          supervisorName: detail.supervisorName,
+          kids: detail.kids,
+        });
+        const sess: RemoteCircleSupervisorSession = {
+          circleCode: restored.circleCode,
+          adminKey: restored.adminKey,
+          title: restored.title,
+          supervisorName: restored.supervisorName,
+        };
+        saveSupervisorCircleSession(sess);
+        setSupervisorSession(sess);
+        setRemoteCircleKids(restored.kids || []);
+        setRemoteSubmissions(restored.submissions || []);
+        setSelectedRemoteKidId(restored.kids?.[0]?.kidId || null);
+        setRemoteSuccessMsg(
+          tr(
+            `تمت استعادة حلقة «${restored.title}» (${restored.circleCode}) من السحابة بنجاح!`,
+            `Restored "${restored.title}" (${restored.circleCode}) from cloud storage!`
+          )
+        );
+        return;
+      }
+
+      setConnectCircleCode(c.circleCode);
+      setCloudSyncNotice(
+        tr(
+          `الحلقة (${c.circleCode}) نشطة بالفعل؛ أدخل مفتاح المشرف السري لفتحها على هذا الجهاز.`,
+          `Circle (${c.circleCode}) is already live; enter its secret supervisor key to unlock on this device.`
+        )
+      );
+    } catch {
+      setRemoteError(
+        tr('تعذر فتح أو استعادة الحلقة من السحابة حالياً.', 'Could not open or restore circle from cloud.')
+      );
+    } finally {
+      setIsCloudSyncing(false);
+    }
+  };
+
+  const stopKidVoiceCheck = (clearProgress = false) => {
+    if (kidVoiceSessionRef.current) {
+      const session = kidVoiceSessionRef.current;
+      kidVoiceSessionRef.current = null;
+      session.stop(clearProgress);
+    }
     if (clearProgress) {
+      setIsKidVoiceChecking(false);
+      setIsAnalyzingKidVoice(false);
+      setIsKidSpeechDetected(false);
+      setKidVoiceMediaStream(null);
       setKidVoiceMatchedSet(new Set());
+      setKidVoiceInterimSet(new Set());
       setKidVoiceAccuracy(null);
       setKidVoiceTranscript('');
     }
@@ -889,8 +1048,7 @@ export const KidsHifzSection: React.FC = () => {
       stopKidVoiceCheck(false);
       return;
     }
-    const RecognitionCtor = getSpeechRecognitionConstructor();
-    if (!RecognitionCtor || !activeAyah) {
+    if (!isSmartVoiceSupported() || !activeAyah) {
       setMicError(
         t(
           'التسميع الذكي المباشر غير مدعوم في هذا المتصفح؛ يمكنك استخدام «سجِّل صوتك».',
@@ -905,46 +1063,47 @@ export const KidsHifzSection: React.FC = () => {
     setAudioError(null);
     setStatusBanner(null);
     setKidVoiceMatchedSet(new Set());
+    setKidVoiceInterimSet(new Set());
     setKidVoiceAccuracy(null);
     setKidVoiceTranscript('');
+    setIsAnalyzingKidVoice(false);
+    setIsKidSpeechDetected(false);
+    setKidVoiceMediaStream(null);
+    setIsKidVoiceChecking(true);
 
-    try {
-      kidSpeechIntentStopRef.current = false;
-      const recognition = new RecognitionCtor();
-      recognition.lang = 'ar-SA';
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.maxAlternatives = 1;
-
-      recognition.onresult = (event) => {
-        const parts: string[] = [];
-        for (let i = 0; i < event.results.length; i++) {
-          const item = event.results[i];
-          if (item && item[0]?.transcript) {
-            parts.push(item[0].transcript);
-          }
-        }
-        const spoken = parts.join(' ').trim();
-        setKidVoiceTranscript(spoken);
+    const session = startVoiceRecitationSession({
+      isEnglish,
+      onAnalyzingChange: (analyzing) => setIsAnalyzingKidVoice(analyzing),
+      onSpeechDetected: (detected) => setIsKidSpeechDetected(detected),
+      onMediaStream: (stream) => setKidVoiceMediaStream(stream),
+      onTranscript: ({ liveTranscript, finalTranscript, isFinalSnapshot }) => {
+        setKidVoiceTranscript(liveTranscript);
 
         const ctx = kidSpeechContextRef.current;
-        const evalRes = evaluateRecitationAgainstAyah(ctx.words, spoken);
-        setKidVoiceMatchedSet(new Set(evalRes.matchedRawIndices));
-        setKidVoiceAccuracy(evalRes.accuracyPercent);
+        const liveEval = evaluateRecitationAgainstAyah(ctx.words, liveTranscript);
+        const finalEval = evaluateRecitationAgainstAyah(
+          ctx.words,
+          isFinalSnapshot ? liveTranscript : finalTranscript
+        );
+
+        const committedSet = new Set(finalEval.matchedRawIndices);
+        setKidVoiceMatchedSet(committedSet);
+        const interimOnly = liveEval.matchedRawIndices.filter((idx) => !committedSet.has(idx));
+        setKidVoiceInterimSet(new Set(interimOnly));
+        setKidVoiceAccuracy(liveEval.accuracyPercent);
 
         const isSuccessThreshold =
-          evalRes.isComplete ||
-          (evalRes.totalExpectedSpokenWords >= 4 && evalRes.accuracyPercent >= 85);
+          liveEval.isComplete ||
+          (liveEval.totalExpectedSpokenWords >= 4 && liveEval.accuracyPercent >= 85);
 
         if (isSuccessThreshold) {
-          kidSpeechIntentStopRef.current = true;
-          try {
-            recognition.stop();
-          } catch {
-            // Ignore race
+          setKidVoiceMatchedSet(new Set(liveEval.matchedRawIndices));
+          setKidVoiceInterimSet(new Set());
+          if (kidVoiceSessionRef.current) {
+            const activeSession = kidVoiceSessionRef.current;
+            kidVoiceSessionRef.current = null;
+            activeSession.completeAndStop();
           }
-          kidSpeechRecRef.current = null;
-          setIsKidVoiceChecking(false);
 
           const latestProf =
             stateRef.current.profiles.find((p) => p.id === stateRef.current.activeProfileId) ||
@@ -958,56 +1117,26 @@ export const KidsHifzSection: React.FC = () => {
           }
           setStatusBanner(
             tr(
-              `ما شاء الله يا بطل! سمّعت الآية بدقة ${toArabicIndic(evalRes.accuracyPercent)}٪ وحصلت على نجمة!`,
-              `MashaAllah, champion! Recited with ${evalRes.accuracyPercent}% accuracy and earned a star!`
+              `ما شاء الله يا بطل! سمّعت الآية بدقة ${toArabicIndic(liveEval.accuracyPercent)}٪ وحصلت على نجمة!`,
+              `MashaAllah, champion! Recited with ${liveEval.accuracyPercent}% accuracy and earned a star!`
             )
           );
         }
-      };
-
-      recognition.onerror = (event) => {
-        if (kidSpeechIntentStopRef.current || event?.error === 'aborted') {
-          setIsKidVoiceChecking(false);
-          return;
-        }
-        if (event?.error === 'not-allowed' || event?.error === 'service-not-allowed') {
-          setMicError(
-            tr(
-              'يرجى السماح بصلاحية الميكروفون ليسمعك التطبيق يا بطل.',
-              'Please allow microphone permission so the app can hear you, champion.'
-            )
-          );
-        } else if (event?.error === 'no-speech') {
-          setMicError(
-            tr('لم أسمع صوتك بعد يا بطل، اقرأ بصوت واضح!', "Didn't hear you yet, champion — recite clearly!")
-          );
-        } else {
-          setMicError(
-            tr(
-              'تأكد من اتصال الإنترنت للتسميع الذكي أو استخدم «سجِّل صوتك».',
-              'Check internet connection for smart check or use "Record Voice".'
-            )
-          );
-        }
-        kidSpeechRecRef.current = null;
+      },
+      onError: (msg) => {
+        setMicError(msg);
+      },
+      onEnd: () => {
+        kidVoiceSessionRef.current = null;
         setIsKidVoiceChecking(false);
-      };
+        setIsAnalyzingKidVoice(false);
+        setIsKidSpeechDetected(false);
+        setKidVoiceMediaStream(null);
+        setKidVoiceInterimSet(new Set());
+      },
+    });
 
-      recognition.onend = () => {
-        if (!kidSpeechIntentStopRef.current) {
-          kidSpeechRecRef.current = null;
-          setIsKidVoiceChecking(false);
-        }
-      };
-
-      kidSpeechRecRef.current = recognition;
-      recognition.start();
-      setIsKidVoiceChecking(true);
-    } catch {
-      kidSpeechRecRef.current = null;
-      setIsKidVoiceChecking(false);
-      setMicError(tr('تعذر بدء التسميع الصوتي الآن.', 'Could not start voice recitation check right now.'));
-    }
+    kidVoiceSessionRef.current = session;
   };
 
   // Skip waiting pause early if child already finished repeating
@@ -1174,6 +1303,13 @@ export const KidsHifzSection: React.FC = () => {
     setSubmissionNotice(null);
     setIsSendingSubmission(true);
     try {
+      const targetSurahAyahs =
+        recordedAyahRange.surah === currentWird.surahNumber
+          ? surahAyahs
+          : (await getSurahData(recordedAyahRange.surah).catch(() => null))?.ayahs || [];
+      const expectedText =
+        targetSurahAyahs.find((a) => a.numberInSurah === recordedAyahRange.ayah)?.text || '';
+
       const dataUrl = await blobToDataUrl(recordedBlobRef.current);
       const res = await submitKidVoiceRecitationApi(
         activeProfile.remoteLink.circleCode,
@@ -1183,17 +1319,27 @@ export const KidsHifzSection: React.FC = () => {
           surahNumber: recordedAyahRange.surah,
           ayahNumber: recordedAyahRange.ayah,
           endAyahNumber: recordedAyahRange.ayah,
+          expectedAyahText: expectedText || undefined,
           audioDataUrl: dataUrl,
           mimeType: recordedAudioMime,
           durationSec: recordedDurationSec,
         }
       );
       setKidRemoteSubmissions((prev) => [res.submission, ...prev]);
+      const autoScore =
+        res.submission.autoEvaluation?.status === 'evaluated'
+          ? res.submission.autoEvaluation.accuracyPercent
+          : null;
       setSubmissionNotice(
-        tr(
-          'أحسنت! تم إرسال تسجيلك للمشرف بنجاح ليسمعه ويشجعك.',
-          'Well done! Your recording was sent to the supervisor for review.'
-        )
+        autoScore !== null
+          ? tr(
+              `أحسنت! تم إرسال تسجيلك للمشرف بنجاح (تقييم آلي أولي: ${toArabicIndic(autoScore)}٪).`,
+              `Well done! Your recording was sent to the supervisor (initial auto-check: ${autoScore}%).`
+            )
+          : tr(
+              'أحسنت! تم إرسال تسجيلك للمشرف بنجاح ليسمعه ويشجعك.',
+              'Well done! Your recording was sent to the supervisor for review.'
+            )
       );
       if (activeProfile.soundEffectsEnabled) {
         playKidEncouragementSound('star');
@@ -1403,6 +1549,37 @@ export const KidsHifzSection: React.FC = () => {
     }
   };
 
+  const handleAutoEvaluateSubmission = async (sub: RemoteVoiceSubmission) => {
+    if (!supervisorSession) return;
+    setEvaluatingSubId(sub.id);
+    setRemoteError(null);
+    try {
+      let expectedText = sub.expectedAyahText || '';
+      if (!expectedText) {
+        const surahData = await getSurahData(sub.surahNumber).catch(() => null);
+        expectedText =
+          surahData?.ayahs.find((a) => a.numberInSurah === sub.ayahNumber)?.text || '';
+      }
+      const res = await evaluateKidVoiceSubmissionApi(
+        supervisorSession.circleCode,
+        supervisorSession.adminKey,
+        sub.id,
+        expectedText || undefined
+      );
+      setRemoteSubmissions((prev) =>
+        prev.map((item) => (item.id === sub.id ? res.submission : item))
+      );
+    } catch (err) {
+      setRemoteError(
+        err instanceof Error
+          ? err.message
+          : tr('تعذر تشغيل التحليل الآلي للتلاوة', 'Could not run automatic recitation analysis')
+      );
+    } finally {
+      setEvaluatingSubId(null);
+    }
+  };
+
   const handleReviewRemoteSubmission = async (
     subId: string,
     decision: 'approved' | 'retry'
@@ -1421,13 +1598,15 @@ export const KidsHifzSection: React.FC = () => {
           supervisorAudioDataUrl: supervisorAudioDraftMap[subId] || undefined,
         }
       );
-      setRemoteSubmissions((prev) =>
-        prev.map((s) => (s.id === subId ? res.submission : s))
-      );
+      const nextSubs = remoteSubmissions.map((s) => (s.id === subId ? res.submission : s));
+      setRemoteSubmissions(nextSubs);
+      let nextKids = remoteCircleKids;
       if (res.member) {
-        setRemoteCircleKids((prev) =>
-          prev.map((k) => (k.kidId === res.member!.kidId ? res.member! : k))
-        );
+        nextKids = remoteCircleKids.map((k) => (k.kidId === res.member!.kidId ? res.member! : k));
+        setRemoteCircleKids(nextKids);
+      }
+      if (cloudUser?.emailVerified) {
+        void handleSyncActiveCircleToCloud(supervisorSession, nextKids, nextSubs);
       }
       setRemoteSuccessMsg(
         decision === 'approved'
@@ -1634,6 +1813,103 @@ export const KidsHifzSection: React.FC = () => {
 
         {supervisorTab === 'remote' ? (
           <div className="space-y-6">
+            {/* Cloud Persistence & Google Account Sync Bar */}
+            <div className="rounded-2xl bg-[#FBF7EE] dark:bg-[#10161f] border border-[#D9B45A]/35 dark:border-slate-800 p-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <Cloud className="w-5 h-5 text-[#1F3A6E] dark:text-[#648CD4] shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <h3 className="text-xs sm:text-sm font-bold text-[#1B1A17] dark:text-[#F6EFDD]">
+                      {t('الحفظ السحابي الدائم لحلقات المشرف (Google)', 'Persistent Cloud Backup for Circles (Google)')}
+                    </h3>
+                    <p className="text-[11px] text-[#6B6251] dark:text-slate-400">
+                      {cloudUser
+                        ? t(
+                            `متصل بالحساب: ${cloudUser.displayName || cloudUser.email || ''} — تُحفظ بيانات الحلقات وتقييماتها سحابياً.`,
+                            `Signed in as ${cloudUser.displayName || cloudUser.email || ''} — circle records & reviews sync to cloud.`
+                          )
+                        : t(
+                            'سجّل بحساب Google لحفظ حلقاتك وأكوادها ونتائج التسميع بشكل دائم عبر الأجهزة (الأطفال لا يحتاجون بريداً).',
+                            'Sign in with Google to permanently back up your circles & evaluation records (children still need no email).'
+                          )}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {cloudUser ? (
+                    <>
+                      {supervisorSession && (
+                        <button
+                          type="button"
+                          disabled={isCloudSyncing}
+                          onClick={() => void handleSyncActiveCircleToCloud()}
+                          className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <CloudUpload className="w-3.5 h-3.5" />
+                          <span>{isCloudSyncing ? t('جارٍ الحفظ...', 'Syncing...') : t('مزامنة مع السحابة', 'Sync to Cloud')}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void signOutUser()}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-[#D9B45A]/30 dark:border-slate-700 text-xs font-semibold text-[#5C5549] dark:text-slate-300 cursor-pointer"
+                      >
+                        {t('تسجيل خروج', 'Sign Out')}
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isCloudSigningIn}
+                      onClick={() => void signInWithGoogle()}
+                      className="min-h-[40px] px-4 py-2 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] disabled:opacity-50 border border-[#648CD4]/45 text-[#F6EFDD] text-xs font-bold flex items-center gap-2 cursor-pointer"
+                    >
+                      <LogIn className="w-4 h-4 text-[#D9B45A]" />
+                      <span>{isCloudSigningIn ? t('جارٍ الدخول...', 'Signing in...') : t('ربط حساب Google للحفظ الدائم', 'Sign in with Google to Sync')}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {(cloudAuthError || cloudSyncNotice) && (
+                <div
+                  className={`p-2.5 rounded-xl text-xs border ${
+                    cloudAuthError
+                      ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-500/35 text-rose-800 dark:text-rose-200'
+                      : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-500/35 text-emerald-800 dark:text-emerald-200'
+                  }`}
+                >
+                  {cloudAuthError || cloudSyncNotice}
+                </div>
+              )}
+
+              {cloudUser && cloudCircles.length > 0 && (
+                <div className="pt-2 border-t border-[#D9B45A]/20 dark:border-slate-800 flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-bold text-[#6B6251] dark:text-slate-400">
+                    {t('حلقاتك المحفوظة سحابياً:', 'Your cloud-saved circles:')}
+                  </span>
+                  {cloudCircles.map((c) => (
+                    <button
+                      key={c.circleCode}
+                      type="button"
+                      disabled={isCloudSyncing}
+                      onClick={() => void handleOpenOrRestoreCloudCircle(c)}
+                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-[#D9B45A]/30 dark:border-slate-700 text-[11px] font-semibold text-[#1B1A17] dark:text-slate-200 hover:border-[#D9B45A] flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <span>{c.title}</span>
+                      <span className="text-[#8A6418] dark:text-[#D9B45A] tabular-nums" dir="ltr">
+                        ({c.circleCode})
+                      </span>
+                      <span className="text-[#6B6251] dark:text-slate-400 tabular-nums">
+                        · {toArabicIndic(c.kidsCount)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
             {remoteError && (
               <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-500/40 text-rose-900 dark:text-rose-100 text-xs flex items-center gap-2">
                 <AlertCircle className="w-4 h-4 text-rose-500 dark:text-rose-400 shrink-0" />
@@ -2096,15 +2372,91 @@ export const KidsHifzSection: React.FC = () => {
                                   </div>
                                 </div>
 
-                                <button
-                                  type="button"
-                                  onClick={() => handlePlayRemoteAudioUrl(sub.id, sub.audioDataUrl)}
-                                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#D9B45A] text-[#1B1A17] text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
-                                >
-                                  {isPlayingClip ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                                  <span>{isPlayingClip ? t('إيقاف', 'Stop') : t('استماع', 'Listen')}</span>
-                                </button>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    disabled={evaluatingSubId === sub.id}
+                                    onClick={() => void handleAutoEvaluateSubmission(sub)}
+                                    title={t('تشغيل التقييم الآلي للتسجيل', 'Run automatic recitation evaluation')}
+                                    className="min-h-[40px] px-3 py-2 rounded-xl bg-[#F3E9D2] dark:bg-slate-900 hover:bg-[#eadbbb] dark:hover:bg-slate-800 border border-[#D9B45A]/35 text-[#8A6418] dark:text-[#D9B45A] text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                  >
+                                    <Sparkles className={`w-3.5 h-3.5 ${evaluatingSubId === sub.id ? 'animate-spin' : ''}`} />
+                                    <span>
+                                      {evaluatingSubId === sub.id
+                                        ? t('جارٍ التحليل...', 'Analyzing...')
+                                        : sub.autoEvaluation?.status === 'evaluated'
+                                        ? t('إعادة التحليل', 'Re-check')
+                                        : t('تحليل آلي', 'Auto Check')}
+                                    </span>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => handlePlayRemoteAudioUrl(sub.id, sub.audioDataUrl)}
+                                    className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#D9B45A] text-[#1B1A17] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                                  >
+                                    {isPlayingClip ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                                    <span>{isPlayingClip ? t('إيقاف', 'Stop') : t('استماع', 'Listen')}</span>
+                                  </button>
+                                </div>
                               </div>
+
+                              {/* Automatic Recitation Evaluation Preview */}
+                              {sub.autoEvaluation && (
+                                <div className="p-2.5 rounded-xl bg-[#FBF7EE] dark:bg-slate-900/80 border border-[#D9B45A]/25 dark:border-slate-800 space-y-1.5 text-xs">
+                                  {sub.autoEvaluation.status === 'evaluated' ? (
+                                    <>
+                                      <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <span
+                                          className={`px-2 py-0.5 rounded-lg text-[11px] font-bold tabular-nums border ${
+                                            sub.autoEvaluation.accuracyPercent >= 85
+                                              ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-400/50 text-emerald-800 dark:text-emerald-200'
+                                              : sub.autoEvaluation.accuracyPercent >= 50
+                                              ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-400/50 text-amber-800 dark:text-amber-200'
+                                              : 'bg-rose-50 dark:bg-rose-950/60 border-rose-400/50 text-rose-800 dark:text-rose-200'
+                                          }`}
+                                        >
+                                          {t(
+                                            `التقييم الآلي: ${toArabicIndic(sub.autoEvaluation.accuracyPercent)}٪ (${toArabicIndic(sub.autoEvaluation.matchedCount)}/${toArabicIndic(sub.autoEvaluation.totalExpectedWords)} كلمات)`,
+                                            `Auto Score: ${sub.autoEvaluation.accuracyPercent}% (${sub.autoEvaluation.matchedCount}/${sub.autoEvaluation.totalExpectedWords} words)`
+                                          )}
+                                        </span>
+                                      </div>
+                                      {sub.autoEvaluation.transcript && (
+                                        <p className="text-[11px] text-[#4B4539] dark:text-slate-300 leading-relaxed" dir="rtl">
+                                          <span className="font-semibold text-[#8A6418] dark:text-[#D9B45A]">
+                                            {t('النص الملتقط:', 'Captured:')}{' '}
+                                          </span>
+                                          {sub.autoEvaluation.transcript}
+                                        </p>
+                                      )}
+                                      {sub.autoEvaluation.missedWords.length > 0 && (
+                                        <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                          <span className="text-[10px] font-semibold text-amber-800 dark:text-amber-300">
+                                            {t('كلمات تحتاج مراجعة:', 'Words to check:')}
+                                          </span>
+                                          {sub.autoEvaluation.missedWords.slice(0, 6).map((w, wIdx) => (
+                                            <span
+                                              key={`${sub.id}-miss-${wIdx}`}
+                                              className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-950 dark:text-amber-200 font-quran text-xs"
+                                            >
+                                              {w}
+                                            </span>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </>
+                                  ) : (
+                                    <p className="text-[11px] text-[#6B6251] dark:text-slate-400">
+                                      {sub.autoEvaluation.note ||
+                                        t(
+                                          'التقييم الآلي غير متاح حالياً لهذا التسجيل.',
+                                          'Automatic evaluation is currently unavailable for this recording.'
+                                        )}
+                                    </p>
+                                  )}
+                                </div>
+                              )}
 
                               {/* Supervisor Feedback Controls */}
                               <div className="space-y-2 pt-2 border-t border-[#D9B45A]/20 dark:border-slate-800/80">
@@ -2826,7 +3178,8 @@ export const KidsHifzSection: React.FC = () => {
             >
               {activeAyahWords.map((word, idx) => {
                 const isHighlighted = promptPhase === 'listening' && idx === activeWordIndex;
-                const isVoiceMatched = kidVoiceMatchedSet.has(idx);
+                const isVoiceMatched =
+                  kidVoiceMatchedSet.has(idx) || kidVoiceInterimSet.has(idx);
                 return (
                   <React.Fragment key={`${activeAyah.numberInSurah}-w-${idx}`}>
                     <span
@@ -2961,7 +3314,9 @@ export const KidsHifzSection: React.FC = () => {
                   <Sparkles className="w-4 h-4 text-[#8A6418] dark:text-[#D9B45A]" />
                   <span>
                     {isKidVoiceChecking
-                      ? t('أنا أسمعك الآن يا بطل… اقرأ الآية بصوت جميل!', "I'm listening, champion… Recite clearly!")
+                      ? isAnalyzingKidVoice
+                        ? t('جارٍ تحليل تلاوتك يا بطل…', 'Analyzing your recitation, champion…')
+                        : t('أنا أسمعك الآن يا بطل… اقرأ الآية بصوت جميل!', "I'm listening, champion… Recite clearly!")
                       : t('نتيجة تسميعك الآن:', 'Your recitation result:')}
                   </span>
                 </span>
@@ -2969,6 +3324,8 @@ export const KidsHifzSection: React.FC = () => {
                   {isKidVoiceChecking && (
                     <AudioLevelMeter
                       isActive={isKidVoiceChecking}
+                      mediaStream={kidVoiceMediaStream}
+                      isSpeechDetected={isKidSpeechDetected}
                       activitySeed={kidVoiceTranscript.length}
                       tone="gold"
                     />

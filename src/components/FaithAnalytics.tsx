@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Flame, BookOpen, CheckCircle, Clock, Calendar, Trophy, TrendingUp,
-  Download, Upload, HardDriveDownload, Check, AlertCircle, ShieldAlert, X
+  Download, Upload, HardDriveDownload, Check, AlertCircle, ShieldAlert, X,
+  Cloud, CloudUpload, CloudDownload, LogIn, Volume2, Trash2, Bell
 } from 'lucide-react';
 import {
   loadFaithStats,
@@ -10,6 +11,27 @@ import {
   HeatmapDay
 } from '../data/faithAnalyticsService';
 import { downloadFullQuranOffline, getOfflineCachedSurahsCount } from '../data/quranService';
+import { RECITERS_LIST, getReciterDisplayName } from '../data/reciters';
+import {
+  AUDIO_PACK_PRESETS,
+  AudioPackPreset,
+  CachedAudioInventory,
+  cacheSurahsAudioBatch,
+  clearAllCachedAudio,
+  getCachedAudioInventory,
+} from '../utils/audioOfflineCache';
+import {
+  AUTO_CLOUD_SYNC_EVENT,
+  countDueSrsCards,
+  DailyReminderPrefs,
+  getLastAutoCloudSyncAt,
+  loadAutoCloudSyncEnabled,
+  loadDailyReminderPrefs,
+  REMINDER_PREFS_EVENT,
+  sanitizeReminderTimeHHMM,
+  saveAutoCloudSyncEnabled,
+  saveDailyReminderPrefs,
+} from '../utils/wirdReminders';
 import { safeLocalStorage } from '../utils/safeStorage';
 import {
   BayanUserBackup,
@@ -25,6 +47,12 @@ import {
   PERSONAL_KHATMA_EVENT,
 } from '../utils/personalKhatma';
 import { formatAppNumber, formatLocalizedDigits, useLanguage } from '../utils/i18n';
+import { useFirebaseAuth } from './FirebaseProvider';
+import {
+  CloudUserBackupSummary,
+  loadUserBackupFromCloud,
+  saveUserBackupToCloud,
+} from '../data/firestoreCloudSync';
 
 interface FaithAnalyticsProps {
   onClose?: () => void;
@@ -53,25 +81,173 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
   const [personalPlan, setPersonalPlan] = useState<KhatmaPlan | null>(() => loadPersonalKhatmaPlan());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Personal Google Cloud Backup Sync
+  const {
+    user: cloudUser,
+    isSigningIn: isCloudSigningIn,
+    authError: cloudAuthError,
+    signInWithGoogle,
+    signOutUser,
+  } = useFirebaseAuth();
+  const [cloudBackupSummary, setCloudBackupSummary] = useState<CloudUserBackupSummary | null>(null);
+  const [isCloudSyncing, setIsCloudSyncing] = useState<boolean>(false);
+  const [isCloudLoadingRestore, setIsCloudLoadingRestore] = useState<boolean>(false);
+  const [autoCloudSync, setAutoCloudSync] = useState<boolean>(() => loadAutoCloudSyncEnabled());
+  const [lastAutoSyncAt, setLastAutoSyncAt] = useState<string | null>(() => getLastAutoCloudSyncAt());
+
+  // Offline Audio Batch Manager state
+  const [audioReciterId, setAudioReciterId] = useState<string>(RECITERS_LIST[0].id);
+  const [audioInventory, setAudioInventory] = useState<CachedAudioInventory>({
+    totalFiles: 0,
+    reciterFiles: 0,
+    cachedSurahsCountForReciter: 0,
+  });
+  const [isCachingAudioPack, setIsCachingAudioPack] = useState<boolean>(false);
+  const [activeAudioPackId, setActiveAudioPackId] = useState<AudioPackPreset['id'] | null>(null);
+  const [audioBatchProgress, setAudioBatchProgress] = useState<{
+    completedAyahs: number;
+    totalAyahs: number;
+    completedSurahs: number;
+    totalSurahs: number;
+  } | null>(null);
+  const audioAbortRef = useRef<AbortController | null>(null);
+  const [audioNotice, setAudioNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Daily Wird & Hifz Reminder Settings
+  const [reminderPrefs, setReminderPrefs] = useState<DailyReminderPrefs>(() =>
+    loadDailyReminderPrefs()
+  );
+  const [dueSrsCount, setDueSrsCount] = useState<number>(() => countDueSrsCards());
+  const [notifPermission, setNotifPermission] = useState<string>(() =>
+    typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
+  );
+
+  const selectedAudioReciter =
+    RECITERS_LIST.find((r) => r.id === audioReciterId) || RECITERS_LIST[0];
+
+  const refreshAudioInventory = async (reciterServerKey = selectedAudioReciter.serverKey) => {
+    const inv = await getCachedAudioInventory(reciterServerKey);
+    setAudioInventory(inv);
+  };
+
   const refreshMetrics = () => {
     const loaded = loadFaithStats();
     setStats(loaded);
     setHeatmapData(generateRealHeatmapData(loaded.history));
     setJournalNotesCount(safeLocalStorage.getJSON<unknown[]>('bayan_journal_notes', []).length);
     setPersonalPlan(loadPersonalKhatmaPlan());
+    setDueSrsCount(countDueSrsCards());
   };
 
   useEffect(() => {
     refreshMetrics();
     getOfflineCachedSurahsCount().then(setCachedSurahsCount).catch(() => {});
     const onPlanSync = () => setPersonalPlan(loadPersonalKhatmaPlan());
+    const onAutoSyncEvent = () => {
+      setAutoCloudSync(loadAutoCloudSyncEnabled());
+      setLastAutoSyncAt(getLastAutoCloudSyncAt());
+    };
+    const onReminderEvent = () => {
+      setReminderPrefs(loadDailyReminderPrefs());
+    };
     window.addEventListener(PERSONAL_KHATMA_EVENT, onPlanSync);
     window.addEventListener('storage', onPlanSync);
+    window.addEventListener(AUTO_CLOUD_SYNC_EVENT, onAutoSyncEvent);
+    window.addEventListener(REMINDER_PREFS_EVENT, onReminderEvent);
     return () => {
       window.removeEventListener(PERSONAL_KHATMA_EVENT, onPlanSync);
       window.removeEventListener('storage', onPlanSync);
+      window.removeEventListener(AUTO_CLOUD_SYNC_EVENT, onAutoSyncEvent);
+      window.removeEventListener(REMINDER_PREFS_EVENT, onReminderEvent);
+      audioAbortRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    void refreshAudioInventory(selectedAudioReciter.serverKey);
+  }, [selectedAudioReciter.serverKey]);
+
+  useEffect(() => {
+    if (!cloudUser) {
+      setCloudBackupSummary(null);
+      return;
+    }
+    let cancelled = false;
+    void loadUserBackupFromCloud(cloudUser.uid)
+      .then((res) => {
+        if (!cancelled) {
+          setCloudBackupSummary(res?.summary ?? null);
+        }
+      })
+      .catch(() => {
+        // Non-fatal offline check
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [cloudUser]);
+
+  const handleSavePersonalBackupToCloud = async () => {
+    if (!cloudUser || isCloudSyncing) return;
+    setIsCloudSyncing(true);
+    setBackupMessage(null);
+    try {
+      const payload = buildUserBackupPayload();
+      const summary = await saveUserBackupToCloud(cloudUser.uid, payload);
+      setCloudBackupSummary(summary);
+      setBackupMessage({
+        type: 'ok',
+        text: t(
+          'تم حفظ تقدمك الشخصي وخواطرك وعلاماتك في السحابة بنجاح.',
+          'Saved your personal progress, Tadabbur notes, and bookmarks to the cloud.'
+        ),
+      });
+    } catch (err) {
+      setBackupMessage({
+        type: 'err',
+        text:
+          err instanceof Error && err.message
+            ? err.message
+            : t(
+                'تعذر حفظ النسخة في السحابة حالياً؛ تأكد من توثيق حساب Google.',
+                'Could not save cloud backup right now; please verify your Google sign-in.'
+              ),
+      });
+    } finally {
+      setIsCloudSyncing(false);
+    }
+  };
+
+  const handleFetchPersonalBackupFromCloud = async () => {
+    if (!cloudUser || isCloudLoadingRestore) return;
+    setIsCloudLoadingRestore(true);
+    setBackupMessage(null);
+    try {
+      const res = await loadUserBackupFromCloud(cloudUser.uid);
+      if (!res) {
+        setBackupMessage({
+          type: 'err',
+          text: t(
+            'لا توجد نسخة شخصية محفوظة في السحابة لهذا الحساب بعد.',
+            'No cloud backup was found for this account yet.'
+          ),
+        });
+        return;
+      }
+      setCloudBackupSummary(res.summary);
+      setPendingBackup(res.backup);
+    } catch {
+      setBackupMessage({
+        type: 'err',
+        text: t(
+          'تعذر جلب النسخة السحابية حالياً؛ حاول مجدداً عند اتصال الإنترنت.',
+          'Could not retrieve your cloud backup right now.'
+        ),
+      });
+    } finally {
+      setIsCloudLoadingRestore(false);
+    }
+  };
 
   const handleDownloadOfflineQuran = async () => {
     if (isDownloadingQuran) return;
@@ -101,6 +277,122 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
             ),
           }
     );
+  };
+
+  const handleDownloadAudioPack = async (preset: AudioPackPreset) => {
+    if (isCachingAudioPack) return;
+    const controller = new AbortController();
+    audioAbortRef.current = controller;
+    setIsCachingAudioPack(true);
+    setActiveAudioPackId(preset.id);
+    setAudioNotice(null);
+    setAudioBatchProgress({
+      completedAyahs: 0,
+      totalAyahs: 1,
+      completedSurahs: 0,
+      totalSurahs: preset.surahNumbers.length,
+    });
+
+    try {
+      const result = await cacheSurahsAudioBatch(
+        selectedAudioReciter.serverKey,
+        preset.surahNumbers,
+        {
+          signal: controller.signal,
+          onProgress: (p) => {
+            setAudioBatchProgress({
+              completedAyahs: p.completedAyahs,
+              totalAyahs: Math.max(1, p.totalAyahs),
+              completedSurahs: p.completedSurahs,
+              totalSurahs: p.totalSurahs,
+            });
+          },
+        }
+      );
+      await refreshAudioInventory(selectedAudioReciter.serverKey);
+      if (result.aborted) {
+        setAudioNotice({
+          type: 'ok',
+          text: t(
+            `تم إيقاف التنزيل بعد حفظ ${result.completedSurahs} سورة.`,
+            `Download stopped after caching ${result.completedSurahs} Surahs.`
+          ),
+        });
+      } else if (result.failedSurahs === 0) {
+        setAudioNotice({
+          type: 'ok',
+          text: t(
+            `اكتمل حفظ ${isEnglish ? preset.titleEn : preset.titleAr} بصوت ${getReciterDisplayName(selectedAudioReciter, lang)}.`,
+            `Cached ${preset.titleEn} by ${getReciterDisplayName(selectedAudioReciter, lang)} for offline listening.`
+          ),
+        });
+      } else {
+        setAudioNotice({
+          type: 'err',
+          text: t(
+            `تم حفظ ${result.completedSurahs} سورة وتعذر حفظ ${result.failedSurahs} سورة بسبب الشبكة.`,
+            `Cached ${result.completedSurahs} Surahs; ${result.failedSurahs} failed due to network issues.`
+          ),
+        });
+      }
+    } catch {
+      setAudioNotice({
+        type: 'err',
+        text: t(
+          'تعذر تنزيل الحزمة الصوتية حالياً؛ تأكد من اتصال الإنترنت.',
+          'Could not download the audio pack right now; please check your connection.'
+        ),
+      });
+    } finally {
+      audioAbortRef.current = null;
+      setIsCachingAudioPack(false);
+      setActiveAudioPackId(null);
+    }
+  };
+
+  const handleClearAudioCache = async () => {
+    if (isCachingAudioPack) return;
+    await clearAllCachedAudio();
+    await refreshAudioInventory(selectedAudioReciter.serverKey);
+    setAudioNotice({
+      type: 'ok',
+      text: t(
+        'تم تفريغ ذاكرة التلاوات الصوتية المحلية بنجاح.',
+        'Cleared locally cached recitation audio files.'
+      ),
+    });
+  };
+
+  const handleToggleBrowserNotifications = async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setNotifPermission('unsupported');
+      return;
+    }
+    if (reminderPrefs.browserNotifications) {
+      const updated = saveDailyReminderPrefs({
+        ...reminderPrefs,
+        browserNotifications: false,
+      });
+      setReminderPrefs(updated);
+      return;
+    }
+    let perm = Notification.permission;
+    if (perm === 'default') {
+      try {
+        perm = await Notification.requestPermission();
+      } catch {
+        perm = 'denied';
+      }
+    }
+    setNotifPermission(perm);
+    if (perm === 'granted') {
+      const updated = saveDailyReminderPrefs({
+        ...reminderPrefs,
+        enabled: true,
+        browserNotifications: true,
+      });
+      setReminderPrefs(updated);
+    }
   };
 
   const handleExportBackup = () => {
@@ -621,6 +913,365 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
               {backupMessage.type === 'ok' ? <Check className="w-3.5 h-3.5 shrink-0 text-[#8A6418] dark:text-[#D9B45A]" /> : <AlertCircle className="w-3.5 h-3.5 shrink-0 text-rose-500 dark:text-rose-400" />}
               <span>{backupMessage.text}</span>
             </div>
+          )}
+
+          {/* Personal Google Cloud Sync Strip */}
+          <div className="pt-3 mt-1 border-t border-[#8A6418]/20 dark:border-slate-800 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#1B1A17] dark:text-[#F6EFDD]">
+                <Cloud className="w-4 h-4 text-[#1F3A6E] dark:text-[#648CD4]" />
+                <span>
+                  {cloudUser
+                    ? t(
+                        `مزامنة السحابة (${cloudUser.displayName || cloudUser.email || ''})`,
+                        `Cloud Sync (${cloudUser.displayName || cloudUser.email || ''})`
+                      )
+                    : t('المزامنة السحابية عبر الأجهزة (Google)', 'Cross-Device Cloud Sync (Google)')}
+                </span>
+              </div>
+              {cloudUser && (
+                <button
+                  type="button"
+                  onClick={() => void signOutUser()}
+                  className="text-[11px] font-semibold text-[#5C5549] hover:text-[#1B1A17] dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                >
+                  {t('تسجيل خروج', 'Sign Out')}
+                </button>
+              )}
+            </div>
+
+            {cloudAuthError && (
+              <p className="text-[11px] text-rose-700 dark:text-rose-300">{cloudAuthError}</p>
+            )}
+
+            {cloudUser ? (
+              <>
+                {cloudBackupSummary ? (
+                  <p className="text-[11px] text-[#5C5549] dark:text-slate-300 tabular-nums">
+                    {t(
+                      `آخر نسخة سحابية: ${cloudBackupSummary.exportedAt.slice(0, 10)} · ${cloudBackupSummary.notesCount} خواطر · ${cloudBackupSummary.bookmarksCount} علامات · ${cloudBackupSummary.srsCount} بطاقات حفظ`,
+                      `Last cloud backup: ${cloudBackupSummary.exportedAt.slice(0, 10)} · ${cloudBackupSummary.notesCount} notes · ${cloudBackupSummary.bookmarksCount} bookmarks · ${cloudBackupSummary.srsCount} Hifz cards`
+                    )}
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-[#5C5549] dark:text-slate-400">
+                    {t(
+                      'ارفع بياناتك الآن لتتمكن من استعادتها على أي جهاز آخر بحسابك.',
+                      'Upload your data now so you can restore it on any other device with your account.'
+                    )}
+                  </p>
+                )}
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    disabled={isCloudSyncing}
+                    onClick={() => void handleSavePersonalBackupToCloud()}
+                    className="min-h-[40px] px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <CloudUpload className="w-3.5 h-3.5" />
+                    <span>{isCloudSyncing ? t('جارٍ الرفع...', 'Uploading...') : t('رفع وحفظ في السحابة', 'Save to Cloud')}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isCloudLoadingRestore}
+                    onClick={() => void handleFetchPersonalBackupFromCloud()}
+                    className="min-h-[40px] px-3 py-2 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] disabled:opacity-50 text-[#F6EFDD] border border-[#648CD4]/40 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <CloudDownload className="w-3.5 h-3.5 text-[#D9B45A]" />
+                    <span>{isCloudLoadingRestore ? t('جارٍ الجلب...', 'Fetching...') : t('استعادة من السحابة', 'Restore from Cloud')}</span>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
+                  <label className="inline-flex items-center gap-2 text-[#1B1A17] dark:text-slate-200 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={autoCloudSync}
+                      onChange={(e) => setAutoCloudSync(saveAutoCloudSyncEnabled(e.target.checked))}
+                      className="accent-[#1F3A6E] dark:accent-[#D9B45A] w-3.5 h-3.5 cursor-pointer"
+                    />
+                    <span className="font-semibold">
+                      {t('مزامنة تلقائية في الخلفية عند أي تعديل', 'Auto-sync changes in background')}
+                    </span>
+                  </label>
+                  {lastAutoSyncAt && (
+                    <span className="text-[#5C5549] dark:text-slate-400 tabular-nums">
+                      {t(
+                        `آخر مزامنة تلقائية: ${lastAutoSyncAt.slice(0, 16).replace('T', ' ')}`,
+                        `Auto-synced: ${lastAutoSyncAt.slice(0, 16).replace('T', ' ')}`
+                      )}
+                    </span>
+                  )}
+                </div>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={isCloudSigningIn}
+                onClick={() => void signInWithGoogle()}
+                className="w-full min-h-[40px] px-3.5 py-2 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] disabled:opacity-50 text-[#F6EFDD] border border-[#648CD4]/40 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <LogIn className="w-3.5 h-3.5 text-[#D9B45A]" />
+                <span>{isCloudSigningIn ? t('جارٍ الدخول...', 'Signing in...') : t('ربط حساب Google للمزامنة السحابية', 'Connect Google for Cloud Sync')}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Offline Audio Manager & Daily Wird Reminders */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {/* Batch Offline Audio Cache Manager */}
+        <div className="p-5 rounded-3xl bg-[#FBF7EE] dark:bg-[#10161f]/90 border border-[#8A6418]/25 dark:border-slate-800 shadow-lg space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-bold text-[#1B1A17] dark:text-[#F6EFDD] text-sm flex items-center gap-2">
+              <Volume2 className="w-4 h-4 text-[#8A6418] dark:text-[#D9B45A]" />
+              <span>{t('حفظ التلاوات الصوتية دون اتصال', 'Offline Audio Recitation Manager')}</span>
+            </h3>
+            <span className="text-xs text-[#8A6418] dark:text-[#D9B45A] font-mono tabular-nums">
+              {t(
+                `${formatLocalizedDigits(audioInventory.cachedSurahsCountForReciter, lang)} سورة · ${formatLocalizedDigits(audioInventory.totalFiles, lang)} مقطع`,
+                `${audioInventory.cachedSurahsCountForReciter} Surahs · ${audioInventory.totalFiles} clips`
+              )}
+            </span>
+          </div>
+
+          <p className="text-xs text-[#5C5549] dark:text-slate-400 leading-relaxed">
+            {t(
+              'نزّل تلاوة جزء عمّ أو السور المختارة دفعة واحدة للاستماع والمراجعة في السفر أو عند انقطاع الإنترنت.',
+              "Download Juz 'Amma or essential Surahs in bulk for offline playback while traveling or away from Wi-Fi."
+            )}
+          </p>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <label
+              htmlFor="offline-audio-reciter"
+              className="text-xs font-semibold text-[#5C5549] dark:text-slate-300 whitespace-nowrap"
+            >
+              {t('القارئ:', 'Reciter:')}
+            </label>
+            <select
+              id="offline-audio-reciter"
+              value={audioReciterId}
+              disabled={isCachingAudioPack}
+              onChange={(e) => setAudioReciterId(e.target.value)}
+              className="flex-1 min-w-[180px] min-h-[38px] px-3 py-1.5 rounded-xl bg-[#EFE6D1] dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-700 text-xs font-semibold text-[#1B1A17] dark:text-[#F6EFDD] outline-none"
+            >
+              {RECITERS_LIST.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {getReciterDisplayName(r, lang)}
+                </option>
+              ))}
+            </select>
+            {audioInventory.totalFiles > 0 && !isCachingAudioPack && (
+              <button
+                type="button"
+                onClick={() => void handleClearAudioCache()}
+                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-950/70 border border-rose-400/40 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{t('تفريغ الصوت', 'Clear Audio')}</span>
+              </button>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            {AUDIO_PACK_PRESETS.map((preset) => {
+              const isActivePack = isCachingAudioPack && activeAudioPackId === preset.id;
+              return (
+                <div
+                  key={preset.id}
+                  className="p-3 rounded-2xl bg-[#F6EFDD] dark:bg-slate-950/70 border border-[#8A6418]/20 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-[#1B1A17] dark:text-[#F6EFDD]">
+                      {isEnglish ? preset.titleEn : preset.titleAr}
+                    </div>
+                    <div className="text-[11px] text-[#5C5549] dark:text-slate-400">
+                      {isEnglish ? preset.subtitleEn : preset.subtitleAr}
+                    </div>
+                  </div>
+                  {isActivePack ? (
+                    <button
+                      type="button"
+                      onClick={() => audioAbortRef.current?.abort()}
+                      className="min-h-[36px] px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                    >
+                      {t('إيقاف', 'Stop')}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isCachingAudioPack}
+                      onClick={() => void handleDownloadAudioPack(preset)}
+                      className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] disabled:opacity-50 text-[#F6EFDD] text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5 text-[#D9B45A]" />
+                      <span>{t('تنزيل', 'Download')}</span>
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {isCachingAudioPack && audioBatchProgress && (
+            <div className="space-y-1">
+              <div className="w-full h-2 bg-[#E5DBBF] dark:bg-slate-950 rounded-full overflow-hidden border border-[#8A6418]/20 dark:border-slate-800">
+                <div
+                  className="h-full bg-[#D9B45A] transition-all"
+                  style={{
+                    width: `${Math.min(100, Math.round((audioBatchProgress.completedAyahs / Math.max(1, audioBatchProgress.totalAyahs)) * 100))}%`,
+                  }}
+                />
+              </div>
+              <div className="text-[11px] text-[#5C5549] dark:text-slate-400 tabular-nums">
+                {t(
+                  `تم حفظ ${formatLocalizedDigits(audioBatchProgress.completedSurahs, lang)} من ${formatLocalizedDigits(audioBatchProgress.totalSurahs, lang)} سورة (${formatLocalizedDigits(audioBatchProgress.completedAyahs, lang)}/${formatLocalizedDigits(audioBatchProgress.totalAyahs, lang)} آية)…`,
+                  `Cached ${audioBatchProgress.completedSurahs}/${audioBatchProgress.totalSurahs} Surahs (${audioBatchProgress.completedAyahs}/${audioBatchProgress.totalAyahs} Ayahs)…`
+                )}
+              </div>
+            </div>
+          )}
+
+          {audioNotice && (
+            <div
+              className={`p-2.5 rounded-xl border text-xs flex items-center gap-2 ${
+                audioNotice.type === 'ok'
+                  ? 'bg-[#1F3A6E]/10 border-[#1F3A6E]/30 text-[#1B1A17] dark:bg-[#172848]/70 dark:border-[#648CD4]/40 dark:text-[#F6EFDD]'
+                  : 'bg-rose-50 border-rose-500/40 text-rose-800 dark:bg-rose-950/50 dark:text-rose-200'
+              }`}
+            >
+              {audioNotice.type === 'ok' ? (
+                <Check className="w-3.5 h-3.5 shrink-0 text-[#8A6418] dark:text-[#D9B45A]" />
+              ) : (
+                <AlertCircle className="w-3.5 h-3.5 shrink-0 text-rose-500 dark:text-rose-400" />
+              )}
+              <span>{audioNotice.text}</span>
+            </div>
+          )}
+        </div>
+
+        {/* Daily Wird & Hifz Review Reminders */}
+        <div className="p-5 rounded-3xl bg-[#FBF7EE] dark:bg-[#10161f]/90 border border-[#8A6418]/25 dark:border-slate-800 shadow-lg space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-bold text-[#1B1A17] dark:text-[#F6EFDD] text-sm flex items-center gap-2">
+              <Bell className="w-4 h-4 text-[#1F3A6E] dark:text-[#648CD4]" />
+              <span>{t('التذكير اليومي بالورد ومراجعة الحفظ', 'Daily Wird & Hifz Review Reminders')}</span>
+            </h3>
+            <span className="text-xs font-mono tabular-nums text-[#5C5549] dark:text-slate-300">
+              {dueSrsCount > 0
+                ? t(
+                    `${formatLocalizedDigits(dueSrsCount, lang)} آية للمراجعة`,
+                    `${dueSrsCount} Ayahs due`
+                  )
+                : t('لا توجد آيات متأخرة', 'No overdue Ayahs')}
+            </span>
+          </div>
+
+          <p className="text-xs text-[#5C5549] dark:text-slate-400 leading-relaxed">
+            {t(
+              'فعّل التذكير اليومي في الموعد المناسب لك لمتابعة صفحات وِردك اليومي ومراجعة بطاقات الحفظ المستحقة.',
+              'Schedule a daily reminder to stay consistent with your daily Wird pages and due memorization reviews.'
+            )}
+          </p>
+
+          <div className="p-3.5 rounded-2xl bg-[#F6EFDD] dark:bg-slate-950/70 border border-[#8A6418]/20 dark:border-slate-800 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-2 text-xs font-bold text-[#1B1A17] dark:text-[#F6EFDD] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={reminderPrefs.enabled}
+                  onChange={(e) =>
+                    setReminderPrefs(
+                      saveDailyReminderPrefs({
+                        ...reminderPrefs,
+                        enabled: e.target.checked,
+                      })
+                    )
+                  }
+                  className="accent-[#1F3A6E] dark:accent-[#D9B45A] w-4 h-4 cursor-pointer"
+                />
+                <span>{t('تفعيل شريط التذكير اليومي داخل التطبيق', 'Enable daily in-app reminder bar')}</span>
+              </label>
+
+              <div className="flex items-center gap-2">
+                <label
+                  htmlFor="analytics-reminder-time"
+                  className="text-[11px] text-[#5C5549] dark:text-slate-400"
+                >
+                  {t('الموعد:', 'Time:')}
+                </label>
+                <input
+                  id="analytics-reminder-time"
+                  type="time"
+                  value={reminderPrefs.timeHHMM}
+                  onChange={(e) =>
+                    setReminderPrefs(
+                      saveDailyReminderPrefs({
+                        ...reminderPrefs,
+                        timeHHMM: sanitizeReminderTimeHHMM(e.target.value),
+                      })
+                    )
+                  }
+                  className="min-h-[36px] px-2.5 py-1 rounded-xl bg-white dark:bg-slate-900 border border-[#8A6418]/25 dark:border-slate-700 text-xs font-mono text-[#1B1A17] dark:text-[#F6EFDD] tabular-nums"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#8A6418]/15 dark:border-slate-800">
+              <span className="text-[11px] text-[#5C5549] dark:text-slate-400">
+                {notifPermission === 'unsupported'
+                  ? t('إشعارات النظام غير مدعومة في هذا المتصفح', 'System notifications unavailable in this browser')
+                  : notifPermission === 'denied'
+                  ? t('تم حظر إشعارات المتصفح من إعدادات الموقع', 'Browser notifications are blocked in site settings')
+                  : reminderPrefs.browserNotifications && notifPermission === 'granted'
+                  ? t('إشعارات المتصفح مُفعّلة لهذا الجهاز', 'Browser notifications are active on this device')
+                  : t('فعّل تنبيه المتصفح لاستلام إشعار عند حلول الموعد', 'Enable browser alerts to get notified at your scheduled time')}
+              </span>
+
+              {notifPermission !== 'unsupported' && notifPermission !== 'denied' && (
+                <button
+                  type="button"
+                  onClick={() => void handleToggleBrowserNotifications()}
+                  className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                    reminderPrefs.browserNotifications && notifPermission === 'granted'
+                      ? 'bg-emerald-600 border-emerald-500 text-white hover:bg-emerald-500'
+                      : 'bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-800 dark:hover:bg-slate-700 border-[#8A6418]/25 dark:border-slate-700 text-[#1B1A17] dark:text-[#F6EFDD]'
+                  }`}
+                >
+                  {reminderPrefs.browserNotifications && notifPermission === 'granted'
+                    ? t('✓ إشعارات المتصفح مفعّلة', '✓ Notifications On')
+                    : t('تفعيل إشعارات المتصفح', 'Enable Notifications')}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {personalPlan ? (() => {
+            const wird = getDailyWirdSummary(personalPlan);
+            return (
+              <div className="text-xs text-[#5C5549] dark:text-slate-300 flex items-center justify-between gap-2 pt-1 tabular-nums">
+                <span>{t('متبقي من وِرد اليوم:', "Remaining in today's Wird:")}</span>
+                <strong className="text-[#8A6418] dark:text-[#D9B45A]">
+                  {wird.isTodayComplete
+                    ? t('مكتمل بحمد الله ✓', 'Completed ✓')
+                    : t(
+                        `${formatLocalizedDigits(Math.max(0, wird.dailyTargetPages - wird.todayPagesRead), lang)} صفحة`,
+                        `${Math.max(0, wird.dailyTargetPages - wird.todayPagesRead)} pages`
+                      )}
+                </strong>
+              </div>
+            );
+          })() : (
+            <p className="text-[11px] text-[#5C5549] dark:text-slate-400">
+              {t(
+                'نصيحة: أنشئ خطة من زر «مخطط الورد» بالأعلى لتتبع صفحاتك اليومية مع التذكير.',
+                'Tip: Create a plan via “Daily Wird” above to combine daily page tracking with reminders.'
+              )}
+            </p>
           )}
         </div>
       </div>

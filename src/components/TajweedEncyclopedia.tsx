@@ -19,10 +19,13 @@ import { alignUthmaniWithTajweed, getTajweedTokenTooltip, TajweedRuleType } from
 import { formatLocalizedDigits, useLanguage } from '../utils/i18n';
 import {
   evaluateRecitationAgainstAyah,
-  getSpeechRecognitionConstructor,
   RecitationEvaluationResult,
-  SpeechRecognitionLike,
 } from '../utils/recitationMatcher';
+import {
+  isSmartVoiceSupported,
+  startVoiceRecitationSession,
+  VoiceRecitationSessionHandle,
+} from '../utils/voiceRecitationSession';
 import { MakharijAtlas } from './tajweed/MakharijAtlas';
 import { AyahTajweedLab } from './tajweed/AyahTajweedLab';
 import { TajweedQuizHub } from './tajweed/TajweedQuizHub';
@@ -111,15 +114,17 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
   const [audioError, setAudioError] = useState<string | null>(null);
 
   // Live Voice Pronunciation Practice & Self-Recording for rule examples
-  const [isSpeechSupported] = useState<boolean>(() => Boolean(getSpeechRecognitionConstructor()));
+  const [isSpeechSupported] = useState<boolean>(() => isSmartVoiceSupported());
   const [isMicSupported] = useState<boolean>(() =>
     typeof navigator !== 'undefined' &&
     Boolean(navigator.mediaDevices?.getUserMedia) &&
     typeof MediaRecorder !== 'undefined'
   );
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  const voiceIntentStopRef = useRef<boolean>(false);
+  const voiceSessionRef = useRef<VoiceRecitationSessionHandle | null>(null);
   const [practicingExampleKey, setPracticingExampleKey] = useState<string | null>(null);
+  const [isAnalyzingVoice, setIsAnalyzingVoice] = useState<boolean>(false);
+  const [isSpeechDetected, setIsSpeechDetected] = useState<boolean>(false);
+  const [voiceMediaStream, setVoiceMediaStream] = useState<MediaStream | null>(null);
   const [practiceEvalByKey, setPracticeEvalByKey] = useState<Record<string, RecitationEvaluationResult>>({});
   const [transcriptByKey, setTranscriptByKey] = useState<Record<string, string>>({});
   const [voiceErrorByKey, setVoiceErrorByKey] = useState<Record<string, string | null>>({});
@@ -155,24 +160,18 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
     });
   }, [selectedChapter, searchTerm]);
 
-  const stopVoicePractice = () => {
-    voiceIntentStopRef.current = true;
-    if (recognitionRef.current) {
-      recognitionRef.current.onresult = null;
-      recognitionRef.current.onerror = null;
-      recognitionRef.current.onend = null;
-      try {
-        if (typeof recognitionRef.current.abort === 'function') {
-          recognitionRef.current.abort();
-        } else {
-          recognitionRef.current.stop();
-        }
-      } catch {
-        // Ignore stop/abort errors
-      }
-      recognitionRef.current = null;
+  const stopVoicePractice = (silent = true) => {
+    if (voiceSessionRef.current) {
+      const session = voiceSessionRef.current;
+      voiceSessionRef.current = null;
+      session.stop(silent);
     }
-    setPracticingExampleKey(null);
+    if (silent) {
+      setPracticingExampleKey(null);
+      setIsAnalyzingVoice(false);
+      setIsSpeechDetected(false);
+      setVoiceMediaStream(null);
+    }
   };
 
   const stopSelfRecording = () => {
@@ -342,12 +341,11 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
 
   const handleToggleVoicePractice = (key: string, uthmaniText: string) => {
     if (practicingExampleKey === key) {
-      stopVoicePractice();
+      stopVoicePractice(false);
       return;
     }
 
-    const RecognitionCtor = getSpeechRecognitionConstructor();
-    if (!RecognitionCtor) {
+    if (!isSmartVoiceSupported()) {
       setVoiceErrorByKey((prev) => ({
         ...prev,
         [key]: isEnglishRef.current
@@ -357,112 +355,57 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
       return;
     }
 
-    try {
-      onPauseAudio?.();
-      stopVoicePractice();
-      stopSelfRecording();
-      if (audioRef.current) {
-        audioRef.current.pause();
-        setPlayingExampleKey(null);
-      }
+    onPauseAudio?.();
+    stopVoicePractice(true);
+    stopSelfRecording();
+    if (audioRef.current) {
+      audioRef.current.pause();
+      setPlayingExampleKey(null);
+    }
 
-      voiceIntentStopRef.current = false;
-      setVoiceErrorByKey((prev) => ({ ...prev, [key]: null }));
-      setTranscriptByKey((prev) => ({ ...prev, [key]: '' }));
+    setVoiceErrorByKey((prev) => ({ ...prev, [key]: null }));
+    setTranscriptByKey((prev) => ({ ...prev, [key]: '' }));
+    setIsAnalyzingVoice(false);
+    setIsSpeechDetected(false);
+    setVoiceMediaStream(null);
 
-      const expectedWords = uthmaniText.trim().split(/\s+/).filter(Boolean);
-      const recognition = new RecognitionCtor();
-      recognition.lang = 'ar-SA';
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.maxAlternatives = 1;
+    const expectedWords = uthmaniText.trim().split(/\s+/).filter(Boolean);
+    setPracticeEvalByKey((prev) => ({
+      ...prev,
+      [key]: evaluateRecitationAgainstAyah(expectedWords, ''),
+    }));
+    setPracticingExampleKey(key);
 
-      recognition.onresult = (event) => {
-        const parts: string[] = [];
-        for (let i = 0; i < event.results.length; i++) {
-          const item = event.results[i];
-          if (item && item[0]?.transcript) {
-            parts.push(item[0].transcript);
-          }
-        }
-        const combined = parts.join(' ').trim();
-        setTranscriptByKey((prev) => ({ ...prev, [key]: combined }));
+    const session = startVoiceRecitationSession({
+      isEnglish: isEnglishRef.current,
+      onAnalyzingChange: (analyzing) => setIsAnalyzingVoice(analyzing),
+      onSpeechDetected: (detected) => setIsSpeechDetected(detected),
+      onMediaStream: (stream) => setVoiceMediaStream(stream),
+      onTranscript: ({ liveTranscript }) => {
+        setTranscriptByKey((prev) => ({ ...prev, [key]: liveTranscript }));
 
-        const evaluation = evaluateRecitationAgainstAyah(expectedWords, combined);
+        const evaluation = evaluateRecitationAgainstAyah(expectedWords, liveTranscript);
         setPracticeEvalByKey((prev) => ({ ...prev, [key]: evaluation }));
 
-        if (evaluation.isComplete) {
-          voiceIntentStopRef.current = true;
-          try {
-            recognition.stop();
-          } catch {
-            // Ignore race
-          }
-          recognitionRef.current = null;
-          setPracticingExampleKey(null);
+        if (evaluation.isComplete && voiceSessionRef.current) {
+          const activeSession = voiceSessionRef.current;
+          voiceSessionRef.current = null;
+          activeSession.completeAndStop();
         }
-      };
-
-      recognition.onerror = (ev) => {
-        if (voiceIntentStopRef.current) {
-          setPracticingExampleKey((cur) => (cur === key ? null : cur));
-          return;
-        }
-        const code = ev?.error || '';
-        const en = isEnglishRef.current;
-        let msg = en
-          ? 'Could not continue voice check; try again or use “Record & Compare”.'
-          : 'تعذر متابعة التسميع الصوتي؛ حاول مرة أخرى أو استخدم «سجّل وقارن».';
-        if (code === 'not-allowed' || code === 'service-not-allowed') {
-          msg = en
-            ? 'Please allow microphone permission to practice aloud.'
-            : 'يرجى السماح بصلاحية الميكروفون للتطبيق الصوتي.';
-        } else if (code === 'no-speech') {
-          msg = en
-            ? 'No clear speech detected; move closer to the mic and begin reciting.'
-            : 'لم يُلتقط صوت واضح؛ اقترب من الميكروفون وابدأ القراءة.';
-        } else if (code === 'network') {
-          msg = en
-            ? 'Speech recognition requires internet; use “Record & Compare” to hear yourself.'
-            : 'تتعذر خدمة التعرف الصوتي دون إنترنت؛ استخدم «سجّل وقارن» لسماع نطقك.';
-        } else if (code === 'audio-capture') {
-          msg = en
-            ? 'No available microphone was found on this device.'
-            : 'تعذر العثور على ميكروفون متاح في هذا الجهاز.';
-        } else if (code === 'aborted') {
-          msg = en
-            ? 'Microphone session stopped; click “Practice Aloud” to try again.'
-            : 'توقفت جلسة الميكروفون؛ اضغط «طبّق بصوتك» لإعادة المحاولة.';
-        }
+      },
+      onError: (msg) => {
         setVoiceErrorByKey((prev) => ({ ...prev, [key]: msg }));
-        recognitionRef.current = null;
-        setPracticingExampleKey(null);
-      };
+      },
+      onEnd: () => {
+        voiceSessionRef.current = null;
+        setPracticingExampleKey((cur) => (cur === key ? null : cur));
+        setIsAnalyzingVoice(false);
+        setIsSpeechDetected(false);
+        setVoiceMediaStream(null);
+      },
+    });
 
-      recognition.onend = () => {
-        if (!voiceIntentStopRef.current) {
-          recognitionRef.current = null;
-          setPracticingExampleKey((cur) => (cur === key ? null : cur));
-        }
-      };
-
-      recognitionRef.current = recognition;
-      setPracticeEvalByKey((prev) => ({
-        ...prev,
-        [key]: evaluateRecitationAgainstAyah(expectedWords, ''),
-      }));
-      recognition.start();
-      setPracticingExampleKey(key);
-    } catch {
-      recognitionRef.current = null;
-      setPracticingExampleKey(null);
-      setVoiceErrorByKey((prev) => ({
-        ...prev,
-        [key]: isEnglishRef.current
-          ? 'Could not start live microphone in this browser; use “Record & Compare”.'
-          : 'تعذر تشغيل الميكروفون المباشر في هذا المتصفح؛ استخدم زر «سجّل وقارن».',
-      }));
-    }
+    voiceSessionRef.current = session;
   };
 
   const handleToggleSelfRecording = async (key: string) => {
@@ -1314,48 +1257,64 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
                         </p>
 
                         {(isPracticingThis || isRecordingThis || practiceEval || cardVoiceError) && (
-                          <div className="p-2.5 rounded-lg bg-[#FBF7EE] dark:bg-slate-950/90 border border-[#D9B45A]/25 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <AudioLevelMeter
-                                isActive={isPracticingThis || isRecordingThis}
-                                mediaStream={isRecordingThis ? activeMediaStream : null}
-                                activitySeed={cardTranscript.length}
-                                tone={isRecordingThis ? 'rose' : 'gold'}
-                              />
-                              {cardVoiceError ? (
-                                <span className="text-amber-700 dark:text-amber-200">{cardVoiceError}</span>
-                              ) : isRecordingThis ? (
-                                <span className="text-rose-700 dark:text-rose-300 font-semibold">
-                                  {isEnglish
-                                    ? 'Recording your voice for comparison…'
-                                    : 'جارٍ تسجيل صوتك للمقارنة…'}
-                                </span>
-                              ) : (
-                                <span className="text-[#3F3A32] dark:text-slate-300 truncate max-w-full sm:max-w-md">
-                                  {practiceEval?.isComplete
-                                    ? (isEnglish
-                                        ? 'Masha’Allah! You completed the example recitation accurately'
-                                        : 'ما شاء الله! أتممت تلاوة المثال وتطبيق الحكم بنجاح')
-                                    : cardTranscript
-                                    ? (isEnglish ? `Heard: “${cardTranscript}”` : `ما سُمع: «${cardTranscript}»`)
-                                    : isPracticingThis
-                                    ? (isEnglish
-                                        ? 'Listening… please recite the example now'
-                                        : 'أصغي لتلاوتك… تفضل بقراءة المثال الآن')
-                                    : (isEnglish ? 'Ready to practice again' : 'جاهز لإعادة التدريب')}
-                                </span>
-                              )}
-                            </div>
-                            {practiceEval && !cardVoiceError && !isRecordingThis && (
-                              <span
-                                className={`font-bold ${
-                                  practiceEval.isComplete ? 'text-emerald-600 dark:text-emerald-400' : 'text-[#8A6418] dark:text-[#D9B45A]'
-                                }`}
-                              >
-                                {isEnglish
-                                  ? `Word Match: ${formatLocalizedDigits(practiceEval.accuracyPercent, lang)}%`
-                                  : `مطابقة الكلمات: ${practiceEval.accuracyPercent}%`}
-                              </span>
+                          <div className="p-2.5 rounded-lg bg-[#FBF7EE] dark:bg-slate-950/90 border border-[#D9B45A]/25 dark:border-slate-800 space-y-1.5 text-xs tabular-nums">
+                            {cardVoiceError && (
+                              <p className="text-amber-700 dark:text-amber-200">{cardVoiceError}</p>
+                            )}
+                            {(isPracticingThis || isRecordingThis || practiceEval) && (
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <AudioLevelMeter
+                                    isActive={isPracticingThis || isRecordingThis}
+                                    mediaStream={
+                                      isRecordingThis
+                                        ? activeMediaStream
+                                        : isPracticingThis
+                                        ? voiceMediaStream
+                                        : null
+                                    }
+                                    isSpeechDetected={isPracticingThis && isSpeechDetected}
+                                    activitySeed={cardTranscript.length}
+                                    tone={isRecordingThis ? 'rose' : 'gold'}
+                                  />
+                                  {isRecordingThis ? (
+                                    <span className="text-rose-700 dark:text-rose-300 font-semibold">
+                                      {isEnglish
+                                        ? 'Recording your voice for comparison…'
+                                        : 'جارٍ تسجيل صوتك للمقارنة…'}
+                                    </span>
+                                  ) : (
+                                    <span className="text-[#3F3A32] dark:text-slate-300 truncate max-w-full sm:max-w-md">
+                                      {isPracticingThis && isAnalyzingVoice
+                                        ? (isEnglish
+                                            ? 'Analyzing your recitation…'
+                                            : 'جارٍ تحليل تلاوتك بالصوت…')
+                                        : practiceEval?.isComplete
+                                        ? (isEnglish
+                                            ? 'Masha’Allah! You completed the example recitation accurately'
+                                            : 'ما شاء الله! أتممت تلاوة المثال وتطبيق الحكم بنجاح')
+                                        : cardTranscript
+                                        ? (isEnglish ? `Heard: “${cardTranscript}”` : `ما سُمع: «${cardTranscript}»`)
+                                        : isPracticingThis
+                                        ? (isEnglish
+                                            ? 'Listening… please recite the example now'
+                                            : 'أصغي لتلاوتك… تفضل بقراءة المثال الآن')
+                                        : (isEnglish ? 'Ready to practice again' : 'جاهز لإعادة التدريب')}
+                                    </span>
+                                  )}
+                                </div>
+                                {practiceEval && !isRecordingThis && (
+                                  <span
+                                    className={`font-bold ${
+                                      practiceEval.isComplete ? 'text-emerald-600 dark:text-emerald-400' : 'text-[#8A6418] dark:text-[#D9B45A]'
+                                    }`}
+                                  >
+                                    {isEnglish
+                                      ? `Word Match: ${formatLocalizedDigits(practiceEval.accuracyPercent, lang)}%`
+                                      : `مطابقة الكلمات: ${practiceEval.accuracyPercent}%`}
+                                  </span>
+                                )}
+                              </div>
                             )}
                           </div>
                         )}

@@ -50,6 +50,18 @@ export interface PublicKidsCircleMember {
   lastSeenAt: string;
 }
 
+export interface KidsSubmissionAutoEval {
+  status: 'evaluated' | 'unavailable';
+  transcript: string;
+  accuracyPercent: number;
+  matchedCount: number;
+  totalExpectedWords: number;
+  missedWords: string[];
+  isLikelyComplete: boolean;
+  evaluatedAt: string;
+  note?: string;
+}
+
 export interface KidsCircleSubmission {
   id: string;
   kidId: string;
@@ -57,10 +69,12 @@ export interface KidsCircleSubmission {
   surahNumber: number;
   ayahNumber: number;
   endAyahNumber?: number;
+  expectedAyahText?: string;
   audioDataUrl: string;
   mimeType: string;
   durationSec: number;
   status: 'pending' | 'approved' | 'retry';
+  autoEvaluation?: KidsSubmissionAutoEval;
   supervisorFeedbackText?: string;
   supervisorAudioDataUrl?: string;
   createdAt: string;
@@ -423,6 +437,7 @@ export function createKidsCircleDatabase(customFilePath?: string) {
       surahNumber?: number;
       ayahNumber?: number;
       endAyahNumber?: number;
+      expectedAyahText?: unknown;
       audioDataUrl?: unknown;
       mimeType?: unknown;
       durationSec?: number;
@@ -447,6 +462,10 @@ export function createKidsCircleDatabase(customFilePath?: string) {
     const endAyahNumber = payload.endAyahNumber
       ? Math.max(ayahNumber, Math.min(maxAyah, Math.round(Number(payload.endAyahNumber))))
       : ayahNumber;
+    const expectedAyahText =
+      typeof payload.expectedAyahText === 'string' && payload.expectedAyahText.trim()
+        ? payload.expectedAyahText.trim().slice(0, 1500)
+        : undefined;
 
     const submission: KidsCircleSubmission = {
       id: `sub_${crypto.randomBytes(6).toString('hex')}`,
@@ -455,6 +474,7 @@ export function createKidsCircleDatabase(customFilePath?: string) {
       surahNumber,
       ayahNumber,
       endAyahNumber,
+      ...(expectedAyahText ? { expectedAyahText } : {}),
       audioDataUrl: payload.audioDataUrl,
       mimeType: typeof payload.mimeType === 'string' ? payload.mimeType.slice(0, 40) : 'audio/webm',
       durationSec: Math.max(1, Math.min(180, Math.round(Number(payload.durationSec) || 5))),
@@ -471,6 +491,21 @@ export function createKidsCircleDatabase(customFilePath?: string) {
     circle.updatedAt = submission.createdAt;
     saveToDisk();
     return { ok: true, submission };
+  }
+
+  function setSubmissionAutoEvaluation(
+    rawCode: unknown,
+    submissionId: string,
+    autoEvaluation: KidsSubmissionAutoEval
+  ): KidsCircleSubmission | null {
+    const circle = getCircle(rawCode);
+    if (!circle) return null;
+    const sub = circle.submissions.find((s) => s.id === submissionId);
+    if (!sub) return null;
+    sub.autoEvaluation = autoEvaluation;
+    circle.updatedAt = new Date().toISOString();
+    saveToDisk();
+    return sub;
   }
 
   function reviewSubmission(
@@ -554,14 +589,130 @@ export function createKidsCircleDatabase(customFilePath?: string) {
     };
   }
 
+  function restoreCircleFromSnapshot(input: {
+    circleCode: string;
+    title?: string;
+    supervisorName?: string;
+    kids?: Array<{
+      kidId?: string;
+      name?: string;
+      avatarId?: unknown;
+      stars?: number;
+      surahNumber?: number;
+      startAyah?: number;
+      endAyah?: number;
+      repeatCount?: number;
+      masteredAyahKeys?: unknown;
+      completedSurahs?: unknown;
+    }>;
+  }):
+    | { ok: true; circle: KidsCircleRoom; adminKey: string }
+    | { ok: false; status: number; error: string } {
+    const code = normalizeCircleCode(input.circleCode);
+    if (!code) {
+      return { ok: false, status: 400, error: 'كود الحلقة يجب أن يتكون من ٦ أرقام' };
+    }
+    if (circles.has(code)) {
+      return { ok: false, status: 409, error: 'الحلقة نشطة بالفعل على الخادم' };
+    }
+
+    if (circles.size >= MAX_CIRCLES) {
+      const sorted = Array.from(circles.values()).sort((a, b) =>
+        a.updatedAt.localeCompare(b.updatedAt)
+      );
+      if (sorted[0]) {
+        circles.delete(sorted[0].circleCode);
+      }
+    }
+
+    const title =
+      typeof input.title === 'string' && input.title.trim()
+        ? input.title.trim().slice(0, 80)
+        : 'حلقة تحفيظ الصغار';
+    const supervisorName =
+      typeof input.supervisorName === 'string' && input.supervisorName.trim()
+        ? input.supervisorName.trim().slice(0, 60)
+        : 'المشرف';
+
+    const now = new Date().toISOString();
+    const restoredKids: KidsCircleMemberRecord[] = [];
+    if (Array.isArray(input.kids)) {
+      for (const k of input.kids.slice(0, MAX_KIDS_PER_CIRCLE)) {
+        if (!k || typeof k !== 'object') continue;
+        const cleanKidId =
+          typeof k.kidId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(k.kidId)
+            ? k.kidId
+            : `kid_${crypto.randomBytes(6).toString('hex')}`;
+        const cleanName =
+          typeof k.name === 'string' && k.name.trim()
+            ? k.name.trim().slice(0, 40)
+            : 'بطل القرآن';
+        const avatarId: KidsCircleAvatarId = isValidAvatar(k.avatarId) ? k.avatarId : 'star';
+        const stars =
+          typeof k.stars === 'number' && Number.isFinite(k.stars)
+            ? Math.max(0, Math.min(50000, Math.floor(k.stars)))
+            : 0;
+        const masteredAyahKeys = Array.isArray(k.masteredAyahKeys)
+          ? k.masteredAyahKeys
+              .filter((x): x is string => typeof x === 'string' && /^\d{1,3}:\d{1,3}$/.test(x))
+              .slice(0, 500)
+          : [];
+        const completedSurahs = Array.isArray(k.completedSurahs)
+          ? k.completedSurahs
+              .filter((s): s is number => typeof s === 'number' && Number.isInteger(s) && s >= 1 && s <= 114)
+              .slice(0, 114)
+          : [];
+
+        restoredKids.push({
+          kidId: cleanKidId,
+          name: cleanName,
+          avatarId,
+          kidTokenHash: hashSecret(generateCapabilitySecret(16)),
+          stars,
+          masteredAyahKeys,
+          completedSurahs,
+          ayahRepeatCounts: {},
+          retryRequestedKeys: [],
+          dailyWird: sanitizeWirdInput({
+            surahNumber: k.surahNumber,
+            startAyah: k.startAyah,
+            endAyah: k.endAyah,
+            repeatCount:
+              k.repeatCount === 5 || k.repeatCount === 7 ? k.repeatCount : 3,
+          }),
+          joinedAt: now,
+          lastSeenAt: now,
+        });
+      }
+    }
+
+    const adminKey = generateCapabilitySecret(16);
+    const circle: KidsCircleRoom = {
+      circleCode: code,
+      title,
+      supervisorName,
+      adminKeyHash: hashSecret(adminKey),
+      kids: restoredKids,
+      submissions: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    circles.set(code, circle);
+    saveToDisk();
+    return { ok: true, circle, adminKey };
+  }
+
   return {
     createCircle,
+    restoreCircleFromSnapshot,
     getCircle,
     joinCircle,
     verifyAdmin,
     updateKidWird,
     syncKidProgress,
     addVoiceSubmission,
+    setSubmissionAutoEvaluation,
     reviewSubmission,
   };
 }

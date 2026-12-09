@@ -10,6 +10,7 @@ import {
   recordMushafPageReadInWird,
   savePersonalKhatmaPlan,
 } from '../utils/personalKhatma';
+import { splitSpeechRecognitionResults } from '../utils/voiceRecitationSession';
 
 function installMemoryStorage() {
   const store = new Map<string, string>();
@@ -88,6 +89,67 @@ describe('Phase 2: Smart Quranic Voice Recitation Matcher', () => {
     expect(res.nextExpectedRawIndex).toBe(1);
     expect(res.isComplete).toBe(false);
   });
+
+  it('rejects Quranic Mutashabihat and non-dagger-alef word substitutions', () => {
+    // Pronoun & prefix changes must NOT match
+    expect(areRecitedWordsEquivalent('عَلَيْكُمْ', 'عليهم')).toBe(false);
+    expect(areRecitedWordsEquivalent('مِنْهُمْ', 'عنهم')).toBe(false);
+    expect(areRecitedWordsEquivalent('أَنتُمْ', 'انهم')).toBe(false);
+    expect(areRecitedWordsEquivalent('يَعْمَلُونَ', 'تعملون')).toBe(false);
+    expect(areRecitedWordsEquivalent('رَبَّكُمُ', 'ربهم')).toBe(false);
+    expect(areRecitedWordsEquivalent('مُسْلِمُونَ', 'مسلمين')).toBe(false);
+
+    // Words without dagger alef must NOT match words with full medial alef
+    expect(areRecitedWordsEquivalent('مَلِكِ', 'مالك')).toBe(false);
+    expect(areRecitedWordsEquivalent('كُتُبٌ', 'كتاب')).toBe(false);
+    expect(areRecitedWordsEquivalent('سَلَمًا', 'سالما')).toBe(false);
+
+    // Legitimate phonetic/Uthmani cases still pass
+    expect(areRecitedWordsEquivalent('ٱلصِّرَٰطَ', 'السراط')).toBe(true);
+    expect(areRecitedWordsEquivalent('دَاوُۥدَ', 'داوود')).toBe(true);
+    expect(areRecitedWordsEquivalent('ٱعْبُدُوا۟', 'اعبدو')).toBe(true);
+  });
+
+  it('recovers missed earlier words via backtrack gap recovery when repeated/corrected', () => {
+    const words = ['بِسْمِ', 'ٱللَّهِ', 'ٱلرَّحْمَـٰنِ', 'ٱلرَّحِيمِ'];
+    const recovered = evaluateRecitationAgainstAyah(words, 'بسم الرحمن الرحيم الله');
+
+    expect(recovered.matchedRawIndices).toEqual([0, 1, 2, 3]);
+    expect(recovered.isComplete).toBe(true);
+    expect(recovered.nextExpectedRawIndex).toBeNull();
+  });
+
+  it('matches 1 merged ASR token against 2 adjacent Mushaf words (1-to-2 split)', () => {
+    const words = ['وَأُمِرْتُ', 'أَن', 'لَّآ', 'أَعْبُدَ'];
+    const res = evaluateRecitationAgainstAyah(words, 'وامرت الا اعبد');
+
+    expect(res.matchedRawIndices).toEqual([0, 1, 2, 3]);
+    expect(res.isComplete).toBe(true);
+
+    const fimaWords = ['فِى', 'مَا', 'فَعَلْنَ'];
+    const fimaRes = evaluateRecitationAgainstAyah(fimaWords, 'فيما فعلن');
+    expect(fimaRes.matchedRawIndices).toEqual([0, 1, 2]);
+    expect(fimaRes.isComplete).toBe(true);
+  });
+
+  it('strips leading Istiadha and Bismillah unless the Ayah itself starts with them, and tracks consumedTokenCount', () => {
+    const ikhlas1 = ['قُلْ', 'هُوَ', 'ٱللَّهُ', 'أَحَدٌ'];
+    const withIntro = evaluateRecitationAgainstAyah(
+      ikhlas1,
+      'اعوذ بالله من الشيطان الرجيم بسم الله الرحمن الرحيم قل هو الله احد الله الصمد'
+    );
+
+    expect(withIntro.matchedRawIndices).toEqual([0, 1, 2, 3]);
+    expect(withIntro.isComplete).toBe(true);
+    // 5 (Isti'adha) + 4 (Bismillah) + 4 (Ayah 1) = 13 tokens consumed, leaving "الله الصمد" for Ayah 2
+    expect(withIntro.consumedTokenCount).toBe(13);
+
+    // Al-Fatihah Ayah 1 MUST NOT strip its own Bismillah
+    const fatihah1 = ['بِسْمِ', 'ٱللَّهِ', 'ٱلرَّحْمَـٰنِ', 'ٱلرَّحِيمِ'];
+    const fatihahRes = evaluateRecitationAgainstAyah(fatihah1, 'بسم الله الرحمن الرحيم');
+    expect(fatihahRes.isComplete).toBe(true);
+    expect(fatihahRes.consumedTokenCount).toBe(4);
+  });
 });
 
 describe('Phase 2: Unified Daily Wird & Reading Progress Sync', () => {
@@ -156,5 +218,20 @@ describe('Phase 2: Unified Daily Wird & Reading Progress Sync', () => {
     expect(day2Read.addedPage).toBe(true);
     expect(day2Read.updatedPlan?.completedPages).toBe(3);
     expect(day2Read.updatedPlan?.dailyReadLog?.pages).toEqual([5]);
+  });
+
+  it('splits SpeechRecognition results into full liveTranscript and contiguous finalTranscript prefix', () => {
+    const fakeResults = {
+      length: 4,
+      0: { isFinal: true, 0: { transcript: 'بسم الله' } },
+      1: { isFinal: true, 0: { transcript: 'الرحمن' } },
+      2: { isFinal: false, 0: { transcript: 'الرحيم ملك' } },
+      3: { isFinal: true, 0: { transcript: 'يوم الدين' } },
+    } as unknown as Parameters<typeof splitSpeechRecognitionResults>[0];
+
+    const split = splitSpeechRecognitionResults(fakeResults);
+    expect(split.liveTranscript).toBe('بسم الله الرحمن الرحيم ملك يوم الدين');
+    // Only contiguous final results before index 2 (interim) are locked in as finalTranscript
+    expect(split.finalTranscript).toBe('بسم الله الرحمن');
   });
 });

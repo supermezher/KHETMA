@@ -5,7 +5,9 @@ interface AudioLevelMeterProps {
   isActive: boolean;
   /** Optional live MediaStream from an already-running MediaRecorder (avoids double getUserMedia locks) */
   mediaStream?: MediaStream | null;
-  /** Incrementing value (e.g. transcript length) to animate speech cadence bars during SpeechRecognition */
+  /** Real speech/sound detection state from SpeechRecognition events (onsoundstart/onspeechstart) */
+  isSpeechDetected?: boolean;
+  /** Incrementing value (e.g. transcript length) to reflect active speech cadence during SpeechRecognition */
   activitySeed?: number;
   /** Accessible status label next to bars */
   label?: string;
@@ -18,11 +20,19 @@ const BAR_WEIGHTS = [0.42, 0.72, 1, 0.85, 0.56, 0.9, 0.65];
 export const AudioLevelMeter: React.FC<AudioLevelMeterProps> = ({
   isActive,
   mediaStream,
+  isSpeechDetected = false,
   activitySeed = 0,
   label,
   tone = 'gold',
 }) => {
-  const [level, setLevel] = useState<number>(0.18);
+  const [level, setLevel] = useState<number>(0.16);
+  const lastActivityAtRef = React.useRef<number>(0);
+
+  useEffect(() => {
+    if (isActive && (activitySeed > 0 || isSpeechDetected)) {
+      lastActivityAtRef.current = Date.now();
+    }
+  }, [isActive, activitySeed, isSpeechDetected]);
 
   useEffect(() => {
     if (!isActive) {
@@ -84,17 +94,22 @@ export const AudioLevelMeter: React.FC<AudioLevelMeterProps> = ({
       }
     }
 
-    // Gentle responsive listening pulse when SpeechRecognition is running without duplicate mic stream
+    // SpeechRecognition mode without competing getUserMedia stream:
+    // Reflect genuine speech/sound activity bursts and rest cleanly at flat baseline during silence.
     let step = 0;
     const interval = window.setInterval(() => {
       step += 1;
-      const base = activitySeed > 0 ? 0.58 : 0.28;
-      const wave = Math.abs(Math.sin(step * 0.75 + activitySeed * 0.4)) * (activitySeed > 0 ? 0.4 : 0.28);
-      setLevel(Math.min(1, base + wave));
+      const recentlySpoke = Date.now() - lastActivityAtRef.current < 550;
+      if (isSpeechDetected || recentlySpoke) {
+        const wave = Math.abs(Math.sin(step * 0.85 + activitySeed * 0.35)) * 0.42;
+        setLevel(Math.min(1, 0.52 + wave));
+      } else {
+        setLevel(0.16);
+      }
     }, 130);
 
     return () => window.clearInterval(interval);
-  }, [isActive, mediaStream, activitySeed]);
+  }, [isActive, mediaStream, isSpeechDetected, activitySeed]);
 
   if (!isActive) return null;
 

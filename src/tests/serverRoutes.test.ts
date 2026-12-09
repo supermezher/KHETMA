@@ -3,7 +3,13 @@ import os from 'os';
 import path from 'path';
 import http from 'http';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createServerApp } from '../../server';
+import { createServerApp, CreateServerAppOptions } from '../../server';
+import {
+  MAX_TRANSCRIBE_AUDIO_BYTES,
+  normalizeAllowedAudioMimeType,
+  parseValidatedAudioBase64,
+  transcribeQuranRecitationAudio,
+} from '../server/recitationTranscribe';
 
 const tempDirs: string[] = [];
 const activeServers: http.Server[] = [];
@@ -17,9 +23,12 @@ function createTempPaths() {
   };
 }
 
-async function startTestApp(isProduction = false) {
+async function startTestApp(
+  isProduction = false,
+  extraOptions: Partial<CreateServerAppOptions> = {}
+) {
   const paths = createTempPaths();
-  const app = createServerApp({ ...paths, isProduction });
+  const app = createServerApp({ ...paths, isProduction, ...extraOptions });
   const server = http.createServer(app);
   activeServers.push(server);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
@@ -161,5 +170,312 @@ describe('Server hardening: JSON error handler, path normalization, CSP & rate l
       headers: { 'x-admin-key': created.adminKey },
     });
     expect(adminRes.status).toBe(200);
+  });
+});
+
+describe('Cross-browser Smart Voice transcription API & validation', () => {
+  it('validates allowed audio MIME types and strips codec parameters', () => {
+    expect(normalizeAllowedAudioMimeType('audio/webm;codecs=opus')).toBe('audio/webm');
+    expect(normalizeAllowedAudioMimeType('AUDIO/MP3')).toBe('audio/mpeg');
+    expect(normalizeAllowedAudioMimeType('audio/x-wav')).toBe('audio/wav');
+    expect(normalizeAllowedAudioMimeType('audio/mp4')).toBe('audio/mp4');
+    expect(normalizeAllowedAudioMimeType('text/plain')).toBeNull();
+    expect(normalizeAllowedAudioMimeType('application/javascript')).toBeNull();
+    expect(normalizeAllowedAudioMimeType(null)).toBeNull();
+  });
+
+  it('validates base64 audio payloads for format, minimum bytes, and 1.5MB ceiling', () => {
+    const validBytes = Buffer.alloc(128, 7).toString('base64');
+    const parsedValid = parseValidatedAudioBase64(validBytes);
+    expect(parsedValid.ok).toBe(true);
+    if (parsedValid.ok) {
+      expect(parsedValid.byteLength).toBe(128);
+    }
+
+    const withDataPrefix = `data:audio/webm;base64,${validBytes}`;
+    expect(parseValidatedAudioBase64(withDataPrefix).ok).toBe(true);
+
+    const tooSmall = parseValidatedAudioBase64(Buffer.alloc(16, 1).toString('base64'));
+    expect(tooSmall.ok).toBe(false);
+    if (!tooSmall.ok) expect(tooSmall.status).toBe(400);
+
+    const badChars = parseValidatedAudioBase64('not-valid-base64!!!');
+    expect(badChars.ok).toBe(false);
+    if (!badChars.ok) expect(badChars.status).toBe(400);
+
+    const oversized = parseValidatedAudioBase64(
+      Buffer.alloc(MAX_TRANSCRIBE_AUDIO_BYTES + 10, 2).toString('base64')
+    );
+    expect(oversized.ok).toBe(false);
+    if (!oversized.ok) expect(oversized.status).toBe(413);
+  });
+
+  it('returns 503 cleanly without exposing secrets when GEMINI_API_KEY is unset', async () => {
+    const prevKey = process.env.GEMINI_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    try {
+      const validBytes = Buffer.alloc(128, 5).toString('base64');
+      const result = await transcribeQuranRecitationAudio({
+        audioBase64: validBytes,
+        mimeType: 'audio/webm;codecs=opus',
+      });
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.status).toBe(503);
+        expect(result.code).toBe('TRANSCRIBE_UNAVAILABLE');
+      }
+    } finally {
+      if (prevKey !== undefined) {
+        process.env.GEMINI_API_KEY = prevKey;
+      }
+    }
+  });
+
+  it('POST /api/recitation/transcribe returns transcript on success and enforces validation & rate limits', async () => {
+    const validAudio = Buffer.alloc(128, 3).toString('base64');
+
+    // 1. Success path using injected handler
+    const mockedApp = await startTestApp(false, {
+      transcribeAudio: async ({ mimeType }) => {
+        const normalized = normalizeAllowedAudioMimeType(mimeType);
+        if (!normalized) {
+          return { ok: false, status: 400, code: 'INVALID_MIME', error: 'نوع غير مدعوم' };
+        }
+        return { ok: true, transcript: 'قل هو الله احد' };
+      },
+    });
+
+    const okRes = await fetch(`${mockedApp.baseUrl}/api/recitation/transcribe`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ audioBase64: validAudio, mimeType: 'audio/webm;codecs=opus' }),
+    });
+    expect(okRes.status).toBe(200);
+    const okData = (await okRes.json()) as { success: boolean; transcript: string };
+    expect(okData.success).toBe(true);
+    expect(okData.transcript).toBe('قل هو الله احد');
+
+    const badMimeRes = await fetch(`${mockedApp.baseUrl}/api/recitation/transcribe`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ audioBase64: validAudio, mimeType: 'text/html' }),
+    });
+    expect(badMimeRes.status).toBe(400);
+    const badMimeData = (await badMimeRes.json()) as { success: boolean; code: string };
+    expect(badMimeData.success).toBe(false);
+    expect(badMimeData.code).toBe('INVALID_MIME');
+
+    // 24 attempts total are allowed per IP per window; 2 already used above -> 22 remaining
+    for (let i = 0; i < 22; i++) {
+      const r = await fetch(`${mockedApp.baseUrl}/api/recitation/transcribe`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ audioBase64: validAudio, mimeType: 'audio/webm' }),
+      });
+      expect(r.status).toBe(200);
+    }
+
+    const rateBlocked = await fetch(`${mockedApp.baseUrl}/api/recitation/transcribe`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ audioBase64: validAudio, mimeType: 'audio/webm' }),
+    });
+    expect(rateBlocked.status).toBe(429);
+    const rateBlockedData = (await rateBlocked.json()) as { success: boolean; code: string };
+    expect(rateBlockedData.success).toBe(false);
+    expect(rateBlockedData.code).toBe('RATE_LIMITED');
+  });
+
+  it('auto-evaluates kids voice submissions on upload and enforces adminKey on /evaluate', async () => {
+    const { baseUrl } = await startTestApp(false, {
+      transcribeAudio: async () => ({
+        ok: true,
+        transcript: 'قل هو الله',
+      }),
+    });
+
+    const createRes = await fetch(`${baseUrl}/api/kids-circle/create`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'حلقة التقييم الآلي', supervisorName: 'المشرف' }),
+    });
+    const created = (await createRes.json()) as { circleCode: string; adminKey: string };
+
+    const joinRes = await fetch(`${baseUrl}/api/kids-circle/${created.circleCode}/join`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'يوسف', avatarId: 'star' }),
+    });
+    const joined = (await joinRes.json()) as {
+      member: { kidId: string };
+      kidToken: string;
+    };
+
+    const validAudio = `data:audio/webm;base64,${Buffer.alloc(128, 9).toString('base64')}`;
+    const subRes = await fetch(`${baseUrl}/api/kids-circle/${created.circleCode}/submissions`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-kid-token': joined.kidToken,
+      },
+      body: JSON.stringify({
+        kidId: joined.member.kidId,
+        surahNumber: 112,
+        ayahNumber: 1,
+        endAyahNumber: 1,
+        expectedAyahText: 'قُلْ هُوَ ٱللَّهُ أَحَدٌ',
+        audioDataUrl: validAudio,
+        mimeType: 'audio/webm',
+        durationSec: 4,
+      }),
+    });
+    expect(subRes.status).toBe(201);
+    const subData = (await subRes.json()) as {
+      success: boolean;
+      submission: {
+        id: string;
+        autoEvaluation?: {
+          status: string;
+          accuracyPercent: number;
+          matchedCount: number;
+          totalExpectedWords: number;
+          missedWords: string[];
+          transcript: string;
+        };
+      };
+    };
+    expect(subData.success).toBe(true);
+    expect(subData.submission.autoEvaluation?.status).toBe('evaluated');
+    expect(subData.submission.autoEvaluation?.accuracyPercent).toBe(75);
+    expect(subData.submission.autoEvaluation?.matchedCount).toBe(3);
+    expect(subData.submission.autoEvaluation?.totalExpectedWords).toBe(4);
+    expect(subData.submission.autoEvaluation?.missedWords).toEqual(['أَحَدٌ']);
+
+    // Unauthorized supervisor evaluation attempt rejected with 403
+    const badEvalRes = await fetch(
+      `${baseUrl}/api/kids-circle/${created.circleCode}/submissions/${subData.submission.id}/evaluate`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-admin-key': 'wrong-key',
+        },
+        body: JSON.stringify({}),
+      }
+    );
+    expect(badEvalRes.status).toBe(403);
+
+    // Valid supervisor re-evaluation succeeds
+    const okEvalRes = await fetch(
+      `${baseUrl}/api/kids-circle/${created.circleCode}/submissions/${subData.submission.id}/evaluate`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-admin-key': created.adminKey,
+        },
+        body: JSON.stringify({}),
+      }
+    );
+    expect(okEvalRes.status).toBe(200);
+    const okEvalData = (await okEvalRes.json()) as {
+      success: boolean;
+      submission: { autoEvaluation?: { accuracyPercent: number } };
+    };
+    expect(okEvalData.success).toBe(true);
+    expect(okEvalData.submission.autoEvaluation?.accuracyPercent).toBe(75);
+  });
+
+  it('restores absent Khatma rooms and Kids Circles from cloud snapshots without overwriting active ones', async () => {
+    const { baseUrl } = await startTestApp(false);
+    const restoreRoomRes = await fetch(`${baseUrl}/api/khatma/rooms/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        roomId: 'cloud-family-khatma',
+        dedicationTitle: 'ختمة عائلية مستعادة',
+        creatorName: 'أبو عمر',
+        deadlineDays: 10,
+        parts: [
+          { juzNumber: 1, juzName: 'الجزء 1', claimedBy: 'عمر', isCompleted: true },
+          { juzNumber: 30, juzName: 'الجزء 30', claimedBy: 'سارة', isCompleted: false },
+        ],
+      }),
+    });
+    expect(restoreRoomRes.status).toBe(201);
+    const restoredRoom = (await restoreRoomRes.json()) as {
+      success: boolean;
+      roomId: string;
+      adminKey: string;
+      parts: Array<{ juzNumber: number; claimedBy: string | null; isCompleted: boolean }>;
+    };
+    expect(restoredRoom.success).toBe(true);
+    expect(restoredRoom.roomId).toBe('cloud-family-khatma');
+    expect(restoredRoom.adminKey.length).toBeGreaterThanOrEqual(16);
+    expect(restoredRoom.parts.find((p) => p.juzNumber === 1)?.isCompleted).toBe(true);
+    expect(restoredRoom.parts.find((p) => p.juzNumber === 30)?.claimedBy).toBe('سارة');
+
+    // Duplicate restore must be rejected (409 Conflict) so live rooms cannot be hijacked
+    const dupRoomRes = await fetch(`${baseUrl}/api/khatma/rooms/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        roomId: 'cloud-family-khatma',
+        dedicationTitle: 'محاولة استبدال',
+        creatorName: 'مخترق',
+        deadlineDays: 5,
+        parts: [],
+      }),
+    });
+    expect(dupRoomRes.status).toBe(409);
+
+    // Restore Kids Hifz Circle from snapshot
+    const restoreCircleRes = await fetch(`${baseUrl}/api/kids-circle/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        circleCode: '741852',
+        title: 'حلقة الفجر المستعادة',
+        supervisorName: 'المعلمة مريم',
+        kids: [
+          {
+            kidId: 'kid_cloud_1',
+            name: 'بلال',
+            avatarId: 'moon',
+            stars: 14,
+            surahNumber: 112,
+            startAyah: 1,
+            endAyah: 4,
+            repeatCount: 5,
+            masteredAyahKeys: ['112:1', '112:2'],
+            completedSurahs: [],
+          },
+        ],
+      }),
+    });
+    expect(restoreCircleRes.status).toBe(201);
+    const restoredCircle = (await restoreCircleRes.json()) as {
+      success: boolean;
+      circleCode: string;
+      adminKey: string;
+      kids: Array<{ kidId: string; name: string; stars: number }>;
+    };
+    expect(restoredCircle.success).toBe(true);
+    expect(restoredCircle.circleCode).toBe('741852');
+    expect(restoredCircle.kids).toHaveLength(1);
+    expect(restoredCircle.kids[0].stars).toBe(14);
+
+    // Duplicate restore on active circle must return 409 Conflict
+    const dupCircleRes = await fetch(`${baseUrl}/api/kids-circle/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        circleCode: '741852',
+        title: 'محاولة استبدال',
+        supervisorName: 'مخترق',
+        kids: [],
+      }),
+    });
+    expect(dupCircleRes.status).toBe(409);
   });
 });

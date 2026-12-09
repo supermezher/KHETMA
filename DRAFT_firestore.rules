@@ -1,0 +1,486 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Reusable Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'super.mezher@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // 3. Entity Validation Blueprints (strict key allowlists, bounds & types)
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'role', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'role', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.role is string && data.role == 'admin' &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPublic(data) {
+      return data.keys().hasAll(['ownerId', 'displayName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'displayName', 'createdAt', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data) {
+      return data.keys().hasAll(['ownerId', 'email', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'email', 'createdAt', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateBackup(data) {
+      return data.keys().hasAll([
+          'ownerId', 'version', 'payloadJson', 'notesCount',
+          'bookmarksCount', 'srsCount', 'exportedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'version', 'payloadJson', 'notesCount',
+          'bookmarksCount', 'srsCount', 'exportedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.version is int && data.version in [1, 2] &&
+        data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 512000 &&
+        data.notesCount is int && data.notesCount >= 0 && data.notesCount <= 5000 &&
+        data.bookmarksCount is int && data.bookmarksCount >= 0 && data.bookmarksCount <= 114 &&
+        data.srsCount is int && data.srsCount >= 0 && data.srsCount <= 6236 &&
+        data.exportedAt is string && data.exportedAt.size() >= 10 && data.exportedAt.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidKhatmaRoom(data) {
+      return data.keys().hasAll([
+          'roomId', 'ownerId', 'isPublic', 'dedicationTitle', 'creatorName',
+          'deadlineDays', 'claimedCount', 'completedCount', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'roomId', 'ownerId', 'isPublic', 'dedicationTitle', 'creatorName',
+          'deadlineDays', 'claimedCount', 'completedCount', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.roomId) && data.roomId.size() >= 2 && data.roomId.size() <= 64 &&
+        isValidId(data.ownerId) &&
+        data.isPublic is bool &&
+        data.dedicationTitle is string && data.dedicationTitle.size() >= 3 && data.dedicationTitle.size() <= 160 &&
+        data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 80 &&
+        data.deadlineDays is int && data.deadlineDays >= 1 && data.deadlineDays <= 365 &&
+        data.claimedCount is int && data.claimedCount >= 0 && data.claimedCount <= 30 &&
+        data.completedCount is int && data.completedCount >= 0 && data.completedCount <= 30 &&
+        data.status is string && data.status in ['active', 'completed', 'archived'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidKhatmaPart(data) {
+      return data.keys().hasAll([
+          'juzNumber', 'juzName', 'claimedBy', 'claimedByUid', 'isCompleted', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'juzNumber', 'juzName', 'claimedBy', 'claimedByUid', 'claimedAt',
+          'isCompleted', 'surahsCovered', 'createdAt', 'updatedAt'
+        ]) &&
+        data.juzNumber is int && data.juzNumber >= 1 && data.juzNumber <= 30 &&
+        data.juzName is string && data.juzName.size() >= 1 && data.juzName.size() <= 60 &&
+        data.claimedBy is string && data.claimedBy.size() <= 60 &&
+        data.claimedByUid is string && data.claimedByUid.size() <= 128 &&
+        (!('claimedAt' in data) || (data.claimedAt is string && data.claimedAt.size() <= 40)) &&
+        data.isCompleted is bool &&
+        (!('surahsCovered' in data) || (data.surahsCovered is string && data.surahsCovered.size() <= 120)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidKidsCircle(data) {
+      return data.keys().hasAll([
+          'circleCode', 'ownerId', 'title', 'supervisorName', 'kidsCount', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'circleCode', 'ownerId', 'title', 'supervisorName', 'kidsCount', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.circleCode is string && data.circleCode.size() == 6 && data.circleCode.matches('^[0-9]{6}$') &&
+        isValidId(data.ownerId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+        data.supervisorName is string && data.supervisorName.size() >= 1 && data.supervisorName.size() <= 60 &&
+        data.kidsCount is int && data.kidsCount >= 0 && data.kidsCount <= 25 &&
+        data.status is string && data.status in ['active', 'archived'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidKidsMember(data) {
+      return data.keys().hasAll([
+          'kidId', 'name', 'avatarId', 'stars', 'surahNumber', 'startAyah', 'endAyah',
+          'repeatCount', 'masteredAyahKeys', 'completedSurahs', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'kidId', 'name', 'avatarId', 'stars', 'surahNumber', 'startAyah', 'endAyah',
+          'repeatCount', 'masteredAyahKeys', 'completedSurahs', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.kidId) && data.kidId.size() <= 64 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 40 &&
+        data.avatarId is string && data.avatarId in ['star', 'sprout', 'moon', 'crown', 'book', 'sun'] &&
+        data.stars is int && data.stars >= 0 && data.stars <= 50000 &&
+        data.surahNumber is int && data.surahNumber >= 1 && data.surahNumber <= 114 &&
+        data.startAyah is int && data.startAyah >= 1 && data.startAyah <= 286 &&
+        data.endAyah is int && data.endAyah >= data.startAyah && data.endAyah <= 286 &&
+        data.repeatCount is int && data.repeatCount in [3, 5, 7] &&
+        data.masteredAyahKeys is list && data.masteredAyahKeys.size() <= 500 &&
+        (data.masteredAyahKeys.size() == 0 || (data.masteredAyahKeys[0] is string && data.masteredAyahKeys[0].size() <= 16)) &&
+        data.completedSurahs is list && data.completedSurahs.size() <= 114 &&
+        (data.completedSurahs.size() == 0 || (data.completedSurahs[0] is int && data.completedSurahs[0] >= 1 && data.completedSurahs[0] <= 114)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidKidsSubmissionSummary(data) {
+      return data.keys().hasAll([
+          'submissionId', 'kidId', 'kidName', 'surahNumber', 'ayahNumber', 'endAyahNumber',
+          'durationSec', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'submissionId', 'kidId', 'kidName', 'surahNumber', 'ayahNumber', 'endAyahNumber',
+          'durationSec', 'status', 'autoAccuracyPercent', 'autoTranscript', 'autoMissedCount',
+          'supervisorFeedbackText', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.submissionId) && data.submissionId.size() <= 64 &&
+        isValidId(data.kidId) && data.kidId.size() <= 64 &&
+        data.kidName is string && data.kidName.size() >= 1 && data.kidName.size() <= 40 &&
+        data.surahNumber is int && data.surahNumber >= 1 && data.surahNumber <= 114 &&
+        data.ayahNumber is int && data.ayahNumber >= 1 && data.ayahNumber <= 286 &&
+        data.endAyahNumber is int && data.endAyahNumber >= data.ayahNumber && data.endAyahNumber <= 286 &&
+        data.durationSec is int && data.durationSec >= 1 && data.durationSec <= 180 &&
+        data.status is string && data.status in ['pending', 'approved', 'retry'] &&
+        (!('autoAccuracyPercent' in data) || (data.autoAccuracyPercent is int && data.autoAccuracyPercent >= 0 && data.autoAccuracyPercent <= 100)) &&
+        (!('autoTranscript' in data) || (data.autoTranscript is string && data.autoTranscript.size() <= 1200)) &&
+        (!('autoMissedCount' in data) || (data.autoMissedCount is int && data.autoMissedCount >= 0 && data.autoMissedCount <= 500)) &&
+        (!('supervisorFeedbackText' in data) || (data.supervisorFeedbackText is string && data.supervisorFeedbackText.size() <= 240)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // 4. Admins Collection
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() &&
+        isValidId(adminUid) &&
+        isValidAdminUser(incoming()) &&
+        incoming().uid == adminUid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerified() &&
+        isValidId(adminUid) &&
+        isValidAdminUser(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['role', 'updatedAt']) &&
+        isAdmin();
+      allow delete: if isValidId(adminUid) && isAdmin();
+    }
+
+    // 5. Users (Split PII Collection)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() &&
+        isValidId(userId) &&
+        isValidUserPublic(incoming()) &&
+        incoming().ownerId == userId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isOwner(userId) || isAdmin());
+      allow update: if isVerified() &&
+        isValidId(userId) &&
+        isValidUserPublic(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']) &&
+        (isOwner(userId) || isAdmin());
+      allow delete: if isValidId(userId) && isAdmin();
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) &&
+          (docId == 'info' || docId == 'backup') &&
+          (isOwner(userId) || isAdmin());
+        allow list: if false;
+        allow create: if isVerified() &&
+          isValidId(userId) &&
+          incoming().ownerId == userId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isOwner(userId) || isAdmin()) && (
+            (docId == 'info' && isValidUserPrivate(incoming())) ||
+            (docId == 'backup' && isValidUserPrivateBackup(incoming()))
+          );
+        allow update: if isVerified() &&
+          isValidId(userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (isOwner(userId) || isAdmin()) && (
+            (
+              docId == 'info' &&
+              isValidUserPrivate(incoming()) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt'])
+            ) ||
+            (
+              docId == 'backup' &&
+              isValidUserPrivateBackup(incoming()) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'version', 'payloadJson', 'notesCount', 'bookmarksCount',
+                'srsCount', 'exportedAt', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isValidId(userId) && (
+          (docId == 'info' && isAdmin()) ||
+          (docId == 'backup' && isVerified() && (isOwner(userId) || isAdmin()))
+        );
+      }
+    }
+
+    // 6. Persistent Collective Khatma Rooms + Parts Subcollection
+    match /khatmaRooms/{roomId} {
+      allow get: if isValidId(roomId) &&
+        isSignedIn() &&
+        (existing().isPublic == true || existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() &&
+        (resource.data.isPublic == true || resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() &&
+        isValidId(roomId) &&
+        isValidKhatmaRoom(incoming()) &&
+        incoming().roomId == roomId &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() &&
+        isValidId(roomId) &&
+        isValidKhatmaRoom(incoming()) &&
+        incoming().roomId == existing().roomId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (existing().status != 'archived' || isAdmin()) && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'dedicationTitle', 'creatorName', 'deadlineDays', 'isPublic',
+              'claimedCount', 'completedCount', 'status', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().isPublic == true &&
+            existing().status == 'active' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['claimedCount', 'completedCount', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerified() && isValidId(roomId) && (existing().ownerId == request.auth.uid || isAdmin());
+
+      match /parts/{partId} {
+        function parentRoom() {
+          return get(/databases/$(database)/documents/khatmaRooms/$(roomId));
+        }
+
+        allow get: if isValidId(roomId) && isValidId(partId) &&
+          isSignedIn() &&
+          (parentRoom().data.isPublic == true || parentRoom().data.ownerId == request.auth.uid || isAdmin());
+        allow list: if isValidId(roomId) &&
+          isSignedIn() &&
+          (parentRoom().data.isPublic == true || parentRoom().data.ownerId == request.auth.uid || isAdmin());
+        allow create: if isVerified() &&
+          isValidId(roomId) && isValidId(partId) &&
+          partId.matches('^([1-9]|[12][0-9]|30)$') &&
+          isValidKhatmaPart(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/khatmaRooms/$(roomId)) &&
+          (parentRoom().data.ownerId == request.auth.uid || isAdmin());
+        allow update: if isVerified() &&
+          isValidId(roomId) && isValidId(partId) &&
+          partId.matches('^([1-9]|[12][0-9]|30)$') &&
+          isValidKhatmaPart(incoming()) &&
+          incoming().juzNumber == existing().juzNumber &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          parentRoom().data.status != 'archived' && (
+            isAdmin() ||
+            (
+              parentRoom().data.ownerId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'claimedBy', 'claimedByUid', 'claimedAt', 'isCompleted', 'updatedAt'
+              ])
+            ) ||
+            (
+              parentRoom().data.isPublic == true &&
+              parentRoom().data.status == 'active' &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'claimedBy', 'claimedByUid', 'claimedAt', 'isCompleted', 'updatedAt'
+              ]) &&
+              (
+                (existing().claimedByUid == '' && incoming().claimedByUid == request.auth.uid) ||
+                existing().claimedByUid == request.auth.uid
+              )
+            )
+          );
+        allow delete: if isVerified() && isValidId(roomId) && isValidId(partId) &&
+          (parentRoom().data.ownerId == request.auth.uid || isAdmin());
+      }
+    }
+
+    // 7. Persistent Kids Hifz Circles + Kids + Submission Summaries
+    match /kidsCircles/{circleId} {
+      allow get: if isValidId(circleId) &&
+        isSignedIn() &&
+        (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() &&
+        (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() &&
+        isValidId(circleId) &&
+        isValidKidsCircle(incoming()) &&
+        incoming().circleCode == circleId &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() &&
+        isValidId(circleId) &&
+        isValidKidsCircle(incoming()) &&
+        incoming().circleCode == existing().circleCode &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (existing().status != 'archived' || isAdmin()) && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'supervisorName', 'kidsCount', 'status', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerified() && isValidId(circleId) && (existing().ownerId == request.auth.uid || isAdmin());
+
+      match /kids/{kidId} {
+        function parentCircle() {
+          return get(/databases/$(database)/documents/kidsCircles/$(circleId));
+        }
+
+        allow get: if isValidId(circleId) && isValidId(kidId) &&
+          isSignedIn() &&
+          (parentCircle().data.ownerId == request.auth.uid || isAdmin());
+        allow list: if isValidId(circleId) &&
+          isSignedIn() &&
+          (parentCircle().data.ownerId == request.auth.uid || isAdmin());
+        allow create: if isVerified() &&
+          isValidId(circleId) && isValidId(kidId) &&
+          isValidKidsMember(incoming()) &&
+          incoming().kidId == kidId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/kidsCircles/$(circleId)) &&
+          parentCircle().data.status != 'archived' &&
+          (parentCircle().data.ownerId == request.auth.uid || isAdmin());
+        allow update: if isVerified() &&
+          isValidId(circleId) && isValidId(kidId) &&
+          isValidKidsMember(incoming()) &&
+          incoming().kidId == existing().kidId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          parentCircle().data.status != 'archived' && (
+            isAdmin() ||
+            (
+              parentCircle().data.ownerId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'avatarId', 'stars', 'surahNumber', 'startAyah', 'endAyah',
+                'repeatCount', 'masteredAyahKeys', 'completedSurahs', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isVerified() && isValidId(circleId) && isValidId(kidId) &&
+          (parentCircle().data.ownerId == request.auth.uid || isAdmin());
+      }
+
+      match /submissions/{submissionId} {
+        function parentCircleSub() {
+          return get(/databases/$(database)/documents/kidsCircles/$(circleId));
+        }
+
+        allow get: if isValidId(circleId) && isValidId(submissionId) &&
+          isSignedIn() &&
+          (parentCircleSub().data.ownerId == request.auth.uid || isAdmin());
+        allow list: if isValidId(circleId) &&
+          isSignedIn() &&
+          (parentCircleSub().data.ownerId == request.auth.uid || isAdmin());
+        allow create: if isVerified() &&
+          isValidId(circleId) && isValidId(submissionId) &&
+          isValidKidsSubmissionSummary(incoming()) &&
+          incoming().submissionId == submissionId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/kidsCircles/$(circleId)) &&
+          parentCircleSub().data.status != 'archived' &&
+          (parentCircleSub().data.ownerId == request.auth.uid || isAdmin());
+        allow update: if isVerified() &&
+          isValidId(circleId) && isValidId(submissionId) &&
+          isValidKidsSubmissionSummary(incoming()) &&
+          incoming().submissionId == existing().submissionId &&
+          incoming().kidId == existing().kidId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          parentCircleSub().data.status != 'archived' &&
+          (existing().status == 'pending' || isAdmin()) && (
+            isAdmin() ||
+            (
+              parentCircleSub().data.ownerId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'autoAccuracyPercent', 'autoTranscript', 'autoMissedCount',
+                'supervisorFeedbackText', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isVerified() && isValidId(circleId) && isValidId(submissionId) &&
+          (parentCircleSub().data.ownerId == request.auth.uid || isAdmin());
+      }
+    }
+  }
+}

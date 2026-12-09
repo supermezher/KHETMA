@@ -1483,7 +1483,7 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
 
       {/* IN-APP STATUS TOAST */}
       {statusToast && (
-        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 bg-[#FBF7EE] dark:bg-slate-900 border border-[#8A6418]/40 dark:border-amber-500/40 text-[#1B1A17] dark:text-amber-100 px-4 py-2.5 rounded-2xl shadow-2xl flex items-center gap-2 text-xs animate-in fade-in slide-in-from-bottom-3">
+        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 bg-[#FBF7EE] dark:bg-slate-900 border border-[#8A6418]/40 dark:border-amber-500/40 text-[#1B1A17] dark:text-amber-100 px-4 py-2.5 rounded-2xl shadow-2xl flex items-center gap-2 text-xs animate-in fade-in slide-in-from-bottom-3">
           <AlertCircle className="w-4 h-4 text-[#8A6418] dark:text-amber-400 shrink-0" />
           <span>{statusToast}</span>
         </div>

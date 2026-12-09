@@ -128,6 +128,31 @@ export async function createKhatmaRoomApi(input: {
   return res.json();
 }
 
+export async function restoreKhatmaRoomApi(input: {
+  roomId: string;
+  dedicationTitle: string;
+  creatorName: string;
+  deadlineDays: number;
+  parts: PartClaim[];
+}): Promise<{
+  success: boolean;
+  roomId?: string;
+  isPublic?: boolean;
+  dedicationTitle?: string;
+  creatorName?: string;
+  deadlineDays?: number;
+  parts?: PartClaim[];
+  adminKey?: string;
+  error?: string;
+}> {
+  const res = await fetch('/api/khatma/rooms/restore', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  return res.json();
+}
+
 export async function claimJuzApi(
   juzNumber: number,
   name: string,

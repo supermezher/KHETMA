@@ -643,3 +643,57 @@ export function computeCircularDialSlots(
   return slots;
 }
 
+/**
+ * Finds the shortest rounded dial offset step that places `targetIndex` inside
+ * `[0 .. visibleSlots - 1]`. Returns `null` if `targetIndex` is invalid or
+ * already visible in the active window.
+ */
+export function computeShortestDialTargetForIndex(
+  currentOffset: number,
+  targetIndex: number,
+  itemCount: number,
+  visibleSlots = 4
+): number | null {
+  if (
+    !Number.isFinite(itemCount) ||
+    itemCount <= 0 ||
+    !Number.isFinite(visibleSlots) ||
+    visibleSlots <= 0 ||
+    !Number.isInteger(targetIndex) ||
+    targetIndex < 0 ||
+    targetIndex >= itemCount
+  ) {
+    return null;
+  }
+
+  const currentRounded = Number.isFinite(currentOffset) ? Math.round(currentOffset) : 0;
+  const clampedVisible = Math.min(visibleSlots, itemCount);
+
+  for (let slot = 0; slot < clampedVisible; slot += 1) {
+    if (wrapCircularIndex(currentRounded + slot, itemCount) === targetIndex) {
+      return null;
+    }
+  }
+
+  const currentMod = wrapCircularIndex(currentRounded, itemCount);
+  let bestDelta: number | null = null;
+
+  for (let slot = 0; slot < clampedVisible; slot += 1) {
+    const desiredMod = wrapCircularIndex(targetIndex - slot, itemCount);
+    let diff = desiredMod - currentMod;
+    if (diff > itemCount / 2) diff -= itemCount;
+    if (diff < -itemCount / 2) diff += itemCount;
+
+    if (
+      bestDelta === null ||
+      Math.abs(diff) < Math.abs(bestDelta) ||
+      (Math.abs(diff) === Math.abs(bestDelta) && diff > bestDelta)
+    ) {
+      bestDelta = diff;
+    }
+  }
+
+  return bestDelta === null ? null : currentRounded + bestDelta;
+}
+
+

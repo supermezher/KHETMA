@@ -18,6 +18,11 @@ import {
   normalizeCircleCode,
   sanitizeMemberForClient,
 } from './src/server/kidsCircleStore';
+import {
+  TranscribeAudioResult,
+  transcribeQuranRecitationAudio,
+} from './src/server/recitationTranscribe';
+import { evaluateKidSubmissionAudio } from './src/server/submissionEvaluator';
 
 function getClientIp(req: express.Request): string {
   return req.ip || req.socket?.remoteAddress || '127.0.0.1';
@@ -65,11 +70,16 @@ export interface CreateServerAppOptions {
   kidsCircleFilePath?: string;
   isProduction?: boolean;
   mountErrorHandler?: boolean;
+  transcribeAudio?: (params: {
+    audioBase64: unknown;
+    mimeType: unknown;
+  }) => Promise<TranscribeAudioResult>;
 }
 
 export function createServerApp(options: CreateServerAppOptions = {}) {
   const app = express();
   const isProduction = options.isProduction ?? process.env.NODE_ENV === 'production';
+  const transcribeHandler = options.transcribeAudio ?? transcribeQuranRecitationAudio;
 
   const khatmaDb = createKhatmaDatabase(options.khatmaDataDir);
   const kidsCircleDb = createKidsCircleDatabase(options.kidsCircleFilePath);
@@ -80,13 +90,17 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
   const kidsCircleCreateLimiter = new SecretRateLimiter(8, 60 * 60 * 1000);
   const kidsJoinLimiter = new SecretRateLimiter(10, 60 * 60 * 1000);
   const kidsPreviewLimiter = new SecretRateLimiter(30, 60 * 1000);
+  const reciteTranscribeLimiter = new SecretRateLimiter(24, 5 * 60 * 1000);
 
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
   const json64kb = express.json({ limit: '64kb' });
   const json2mb = express.json({ limit: '2mb' });
   app.use((req, res, next) => {
-    if (req.path.startsWith('/api/kids-circle')) {
+    if (
+      req.path.startsWith('/api/kids-circle') ||
+      req.path === '/api/recitation/transcribe'
+    ) {
       return json2mb(req, res, next);
     }
     return json64kb(req, res, next);
@@ -103,12 +117,13 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
         'Content-Security-Policy',
         [
           "default-src 'self'",
-          "script-src 'self'",
+          "script-src 'self' https://apis.google.com",
           "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
           "font-src 'self' https://fonts.gstatic.com data:",
-          "img-src 'self' data: blob:",
+          "img-src 'self' data: blob: https://*.googleusercontent.com",
           "media-src 'self' blob: data: https://everyayah.com",
-          "connect-src 'self' https://api.alquran.cloud https://api.quran.com https://everyayah.com",
+          "connect-src 'self' https://api.alquran.cloud https://api.quran.com https://everyayah.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.googleapis.com",
+          "frame-src 'self' https://famous-operative-5drm3.firebaseapp.com https://accounts.google.com",
           "worker-src 'self' blob:",
           "manifest-src 'self'",
           "object-src 'none'",
@@ -186,6 +201,45 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
       parts: sanitizePartsForClient(room.parts),
       updatedAt: room.updatedAt,
       adminKey, // Returned ONCE upon creation so creator saves/shares the secret supervisor link
+    });
+  });
+
+  // 0c. Restore an unlisted Khatma room from user's verified cloud snapshot (only if absent on server)
+  app.post('/api/khatma/rooms/restore', (req, res) => {
+    const clientIp = getClientIp(req);
+    const rateKey = `create:${clientIp}`;
+    const limitCheck = roomCreateRateLimiter.check(rateKey);
+    if (!limitCheck.allowed) {
+      return res.status(429).json({
+        success: false,
+        error: `تم تجاوز حد استعادة الغرف مؤقتاً. يرجى المحاولة بعد ${limitCheck.retryAfterSec} ثانية`,
+      });
+    }
+
+    const { roomId, dedicationTitle, creatorName, deadlineDays, parts } = req.body || {};
+    const result = khatmaDb.restoreRoomFromSnapshot({
+      roomId,
+      dedicationTitle,
+      creatorName,
+      deadlineDays,
+      parts,
+    });
+    if (!result.ok) {
+      return res.status(result.status).json({ success: false, error: result.error });
+    }
+
+    roomCreateRateLimiter.recordAttempt(rateKey);
+    const { room, adminKey } = result;
+    return res.status(201).json({
+      success: true,
+      roomId: room.roomId,
+      isPublic: room.isPublic,
+      dedicationTitle: room.dedicationTitle,
+      creatorName: room.creatorName,
+      deadlineDays: room.deadlineDays,
+      parts: sanitizePartsForClient(room.parts),
+      updatedAt: room.updatedAt,
+      adminKey,
     });
   });
 
@@ -568,6 +622,43 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
     });
   });
 
+  // 1b. Restore a Kids Hifz Circle from user's verified cloud snapshot (only if absent on server)
+  app.post('/api/kids-circle/restore', (req, res) => {
+    const clientIp = getClientIp(req);
+    const rateKey = `kids-create:${clientIp}`;
+    const limitCheck = kidsCircleCreateLimiter.check(rateKey);
+    if (!limitCheck.allowed) {
+      return res.status(429).json({
+        success: false,
+        error: `تم تجاوز حد استعادة الحلقات مؤقتاً. يرجى المحاولة بعد ${limitCheck.retryAfterSec} ثانية`,
+      });
+    }
+
+    const { circleCode, title, supervisorName, kids } = req.body || {};
+    const result = kidsCircleDb.restoreCircleFromSnapshot({
+      circleCode,
+      title,
+      supervisorName,
+      kids,
+    });
+    if (!result.ok) {
+      return res.status(result.status).json({ success: false, error: result.error });
+    }
+
+    kidsCircleCreateLimiter.recordAttempt(rateKey);
+    const { circle, adminKey } = result;
+    return res.status(201).json({
+      success: true,
+      circleCode: circle.circleCode,
+      title: circle.title,
+      supervisorName: circle.supervisorName,
+      adminKey,
+      kids: circle.kids.map(sanitizeMemberForClient),
+      submissions: circle.submissions,
+      updatedAt: circle.updatedAt,
+    });
+  });
+
   // 2. Fetch Circle State (Admin sees all kids + voice inbox; authenticated kid sees own profile + own clips)
   app.get('/api/kids-circle/:code', (req, res) => {
     const code = normalizeCircleCode(req.params.code);
@@ -782,8 +873,8 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
     return res.json({ success: true, member: result.member });
   });
 
-  // 7. Submit Async Child Voice Recitation (Kid Token Required)
-  app.post('/api/kids-circle/:code/submissions', (req, res) => {
+  // 7. Submit Async Child Voice Recitation (Kid Token Required + Automatic Evaluation)
+  app.post('/api/kids-circle/:code/submissions', async (req, res) => {
     const code = normalizeCircleCode(req.params.code);
     if (!code) {
       return res.status(400).json({ success: false, error: 'كود الحلقة غير صالح' });
@@ -793,6 +884,7 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
       surahNumber,
       ayahNumber,
       endAyahNumber,
+      expectedAyahText,
       audioDataUrl,
       mimeType,
       durationSec,
@@ -807,6 +899,7 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
       surahNumber,
       ayahNumber,
       endAyahNumber,
+      expectedAyahText,
       audioDataUrl,
       mimeType,
       durationSec,
@@ -814,7 +907,72 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
     if (!result.ok) {
       return res.status(result.status).json({ success: false, error: result.error });
     }
-    return res.status(201).json({ success: true, submission: result.submission });
+
+    let finalSubmission = result.submission;
+    if (finalSubmission.expectedAyahText) {
+      const rateKey = `recite-transcribe:${getClientIp(req)}`;
+      const limitCheck = reciteTranscribeLimiter.check(rateKey);
+      if (limitCheck.allowed) {
+        reciteTranscribeLimiter.recordAttempt(rateKey);
+        const autoEval = await evaluateKidSubmissionAudio({
+          audioDataUrl: finalSubmission.audioDataUrl,
+          mimeType: finalSubmission.mimeType,
+          expectedAyahText: finalSubmission.expectedAyahText,
+          transcribeAudio: transcribeHandler,
+        });
+        finalSubmission =
+          kidsCircleDb.setSubmissionAutoEvaluation(code, finalSubmission.id, autoEval) ||
+          finalSubmission;
+      }
+    }
+
+    return res.status(201).json({ success: true, submission: finalSubmission });
+  });
+
+  // 7b. Trigger/Re-run Automatic Evaluation on a Child Submission (Supervisor Admin Key Required)
+  app.post('/api/kids-circle/:code/submissions/:subId/evaluate', async (req, res) => {
+    const code = normalizeCircleCode(req.params.code);
+    if (!code) {
+      return res.status(400).json({ success: false, error: 'كود الحلقة غير صالح' });
+    }
+    const subId = req.params.subId;
+    const adminKey = req.body?.adminKey ?? req.get('x-admin-key');
+    const expectedAyahTextInput =
+      typeof req.body?.expectedAyahText === 'string' ? req.body.expectedAyahText.trim().slice(0, 1500) : '';
+
+    const rateKey = `kids-eval:${getClientIp(req)}:${code}`;
+    const limitCheck = kidsCircleAdminLimiter.check(rateKey);
+    if (!limitCheck.allowed) {
+      return res.status(429).json({
+        success: false,
+        error: `تم تجاوز عدد المحاولات المسموح بها. يرجى الانتظار ${limitCheck.retryAfterSec} ثانية`,
+      });
+    }
+
+    const circle = kidsCircleDb.getCircle(code);
+    if (!circle) {
+      return res.status(404).json({ success: false, error: 'الحلقة غير موجودة' });
+    }
+    if (!kidsCircleDb.verifyAdmin(code, adminKey)) {
+      kidsCircleAdminLimiter.recordFailure(rateKey);
+      return res.status(403).json({ success: false, error: 'غير مصرح: مفتاح المشرف غير صحيح' });
+    }
+    kidsCircleAdminLimiter.reset(rateKey);
+
+    const sub = circle.submissions.find((s) => s.id === subId);
+    if (!sub) {
+      return res.status(404).json({ success: false, error: 'التسجيل المطلوب غير موجود' });
+    }
+
+    const ayahTextToMatch = expectedAyahTextInput || sub.expectedAyahText || '';
+    const autoEval = await evaluateKidSubmissionAudio({
+      audioDataUrl: sub.audioDataUrl,
+      mimeType: sub.mimeType,
+      expectedAyahText: ayahTextToMatch,
+      transcribeAudio: transcribeHandler,
+    });
+    const updated = kidsCircleDb.setSubmissionAutoEvaluation(code, sub.id, autoEval) || sub;
+    return res.json({ success: true, submission: updated });
   });
 
   // 8. Review Voice Submission (Supervisor Admin Key Required)
@@ -850,6 +1008,37 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
       success: true,
       submission: result.submission,
       member: result.member,
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // API ROUTE: CROSS-BROWSER SMART VOICE RECITATION AUDIO TRANSCRIPTION FALLBACK
+  // ---------------------------------------------------------------------------
+  app.post('/api/recitation/transcribe', async (req, res) => {
+    const rateKey = `recite-transcribe:${getClientIp(req)}`;
+    const limitCheck = reciteTranscribeLimiter.check(rateKey);
+    if (!limitCheck.allowed) {
+      return res.status(429).json({
+        success: false,
+        code: 'RATE_LIMITED',
+        error: `تم تجاوز حد طلبات التعرف الصوتي مؤقتاً. يرجى المحاولة بعد ${limitCheck.retryAfterSec} ثانية`,
+      });
+    }
+    reciteTranscribeLimiter.recordAttempt(rateKey);
+
+    const { audioBase64, mimeType } = req.body || {};
+    const result = await transcribeHandler({ audioBase64, mimeType });
+    if (!result.ok) {
+      return res.status(result.status).json({
+        success: false,
+        code: result.code,
+        error: result.error,
+      });
+    }
+
+    return res.json({
+      success: true,
+      transcript: result.transcript,
     });
   });
 

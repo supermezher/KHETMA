@@ -438,6 +438,98 @@ export function createKhatmaDatabase(dataDir = path.resolve(process.cwd(), 'data
       roomsMap.set(room.roomId, room);
       save();
     },
+    restoreRoomFromSnapshot(params: {
+      roomId: string;
+      dedicationTitle: string;
+      creatorName: string;
+      deadlineDays?: number;
+      parts?: Array<{
+        juzNumber: number;
+        juzName?: string;
+        claimedBy?: string | null;
+        claimedAt?: string;
+        isCompleted?: boolean;
+        surahsCovered?: string;
+      }>;
+    }): { ok: true; room: KhatmaRoom; adminKey: string } | { ok: false; status: number; error: string } {
+      const normalizedId = normalizeRoomId(params.roomId);
+      if (!normalizedId || normalizedId === DEFAULT_ROOM_ID) {
+        return { ok: false, status: 400, error: 'معرف الغرفة المطلوب استعادتها غير صالح' };
+      }
+      if (roomsMap.has(normalizedId)) {
+        return { ok: false, status: 409, error: 'الغرفة نشطة بالفعل على الخادم' };
+      }
+
+      pruneStalePrivateRooms();
+      if (roomsMap.size >= MAX_TOTAL_ROOMS) {
+        return {
+          ok: false,
+          status: 429,
+          error: 'تم بلوغ الحد الأقصى للغرف النشطة حالياً، يرجى المحاولة لاحقاً.',
+        };
+      }
+
+      const title =
+        typeof params.dedicationTitle === 'string' && params.dedicationTitle.trim().length >= 3
+          ? params.dedicationTitle.trim().slice(0, 160)
+          : 'ختمة جماعية مستعادة';
+      const creator =
+        typeof params.creatorName === 'string' && params.creatorName.trim()
+          ? params.creatorName.trim().slice(0, 80)
+          : 'فاعل خير';
+      const parsedDays = Number(params.deadlineDays);
+      const deadlineDays =
+        Number.isFinite(parsedDays) && parsedDays >= 1 && parsedDays <= 365
+          ? Math.round(parsedDays)
+          : 7;
+
+      const baseParts = generateInitialParts();
+      const partsMap = new Map<number, ServerPartClaim>();
+      if (Array.isArray(params.parts)) {
+        for (const p of params.parts) {
+          if (!p || !isValidJuzNumber(p.juzNumber)) continue;
+          const claimedBy =
+            typeof p.claimedBy === 'string' && p.claimedBy.trim()
+              ? p.claimedBy.trim().slice(0, 60)
+              : null;
+          partsMap.set(p.juzNumber, {
+            juzNumber: p.juzNumber,
+            juzName:
+              typeof p.juzName === 'string' && p.juzName.trim()
+                ? p.juzName.trim().slice(0, 60)
+                : `الجزء ${p.juzNumber}`,
+            claimedBy,
+            claimedAt:
+              claimedBy && typeof p.claimedAt === 'string' && p.claimedAt.trim()
+                ? p.claimedAt.trim().slice(0, 40)
+                : undefined,
+            isCompleted: claimedBy !== null && Boolean(p.isCompleted),
+            surahsCovered:
+              typeof p.surahsCovered === 'string' && p.surahsCovered.trim()
+                ? p.surahsCovered.trim().slice(0, 120)
+                : DEFAULT_JUZ_SURAS[p.juzNumber],
+          });
+        }
+      }
+
+      const hydratedParts = baseParts.map((base) => partsMap.get(base.juzNumber) || base);
+      const adminKey = generateCapabilitySecret(16);
+      const now = new Date().toISOString();
+      const room: KhatmaRoom = {
+        roomId: normalizedId,
+        isPublic: false,
+        dedicationTitle: title,
+        creatorName: creator,
+        deadlineDays,
+        adminKeyHash: hashSecret(adminKey),
+        parts: hydratedParts,
+        createdAt: now,
+        updatedAt: now,
+      };
+      roomsMap.set(normalizedId, room);
+      save();
+      return { ok: true, room, adminKey };
+    },
     deletePrivateRoom(roomId: string): boolean {
       if (roomId === DEFAULT_ROOM_ID) return false;
       const room = roomsMap.get(roomId);

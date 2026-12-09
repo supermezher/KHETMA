@@ -3,7 +3,7 @@ import {
   Users, Heart, CheckCircle2, BookOpen, Plus,
   Check, Copy, Edit2, UserMinus, ShieldCheck, Clock, MessageCircle,
   AlertCircle, AlertTriangle, RotateCcw, UserCheck, Calendar, X, ExternalLink,
-  Lock, Key, Trash2
+  Lock, Key, Trash2, Cloud, CloudUpload, LogIn
 } from 'lucide-react';
 import {
   PartClaim,
@@ -12,6 +12,7 @@ import {
   fetchKhatmaState,
   fetchKhatmaRooms,
   createKhatmaRoomApi,
+  restoreKhatmaRoomApi,
   claimJuzApi,
   completeJuzApi,
   releaseJuzApi,
@@ -24,6 +25,13 @@ import { KhatmaRing } from './khatma/KhatmaRing';
 import { PersonalKhatmaTracker } from './khatma/PersonalKhatmaTracker';
 import { loadPersonalKhatmaPlan, PERSONAL_KHATMA_EVENT } from '../utils/personalKhatma';
 import { AppLanguage, formatLocalizedDigits, getJuzLabel, useLanguage } from '../utils/i18n';
+import { useFirebaseAuth } from './FirebaseProvider';
+import {
+  CloudKhatmaRoomSummary,
+  loadCloudKhatmaRoomDetail,
+  loadCloudKhatmaRooms,
+  saveKhatmaRoomToCloud,
+} from '../data/firestoreCloudSync';
 
 const DEFAULT_JUZ_SURAS: Record<number, string> = {
   1: 'من الفاتحة 1 إلى البقرة 141',
@@ -212,6 +220,17 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
   const [isOnline, setIsOnline] = useState<boolean>(true);
   const [roomLoadError, setRoomLoadError] = useState<string | null>(null);
 
+  // Firebase Cloud Persistence for Khatma Rooms
+  const {
+    user: cloudUser,
+    isSigningIn: isCloudSigningIn,
+    signInWithGoogle,
+    signOutUser,
+  } = useFirebaseAuth();
+  const [cloudRooms, setCloudRooms] = useState<CloudKhatmaRoomSummary[]>([]);
+  const [isCloudSavingRoom, setIsCloudSavingRoom] = useState<boolean>(false);
+  const [restoringCloudRoomId, setRestoringCloudRoomId] = useState<string | null>(null);
+
   // Admin Secret Key Unlock Modal
   const [isAdminUnlockOpen, setIsAdminUnlockOpen] = useState<boolean>(false);
   const [adminKeyInput, setAdminKeyInput] = useState<string>('');
@@ -219,6 +238,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
 
   const [copiedLink, setCopiedLink] = useState(false);
   const [filter, setFilter] = useState<'all' | 'available' | 'claimed' | 'completed'>('all');
+  const [layoutMode, setLayoutMode] = useState<'grid' | 'list'>('grid');
 
   // Inline edit name (Admin only)
   const [editingJuz, setEditingJuz] = useState<number | null>(null);
@@ -1011,6 +1031,116 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (!cloudUser) {
+      setCloudRooms([]);
+      return;
+    }
+    let cancelled = false;
+    void loadCloudKhatmaRooms(cloudUser.uid)
+      .then((list) => {
+        if (!cancelled) setCloudRooms(list);
+      })
+      .catch(() => {
+        // Non-fatal offline fallback
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [cloudUser]);
+
+  const handleSaveKhatmaRoomToCloud = async () => {
+    if (!cloudUser) return;
+    setIsCloudSavingRoom(true);
+    try {
+      await saveKhatmaRoomToCloud({
+        ownerId: cloudUser.uid,
+        roomId: activeRoomId,
+        isPublic: isPublicRoom,
+        dedicationTitle,
+        creatorName,
+        deadlineDays,
+        parts,
+      });
+      const updated = await loadCloudKhatmaRooms(cloudUser.uid);
+      setCloudRooms(updated);
+      showToast(
+        t(
+          'تم حفظ نسخة الختمة والأجزاء في السحابة الدائمة بنجاح.',
+          'Saved Khatma room and Juz progress to permanent cloud storage.'
+        )
+      );
+    } catch {
+      showToast(
+        t(
+          'تعذر حفظ الختمة في السحابة حالياً؛ تأكد من توثيق الحساب.',
+          'Could not save Khatma room to cloud right now.'
+        ),
+        'err'
+      );
+    } finally {
+      setIsCloudSavingRoom(false);
+    }
+  };
+
+  const handleOpenCloudKhatmaRoom = async (cr: CloudKhatmaRoomSummary) => {
+    if (restoringCloudRoomId) return;
+    setRestoringCloudRoomId(cr.roomId);
+    try {
+      const existing = await fetchKhatmaState(cr.roomId);
+      if (existing.success && existing.parts) {
+        handleSelectRoom(cr.roomId);
+        return;
+      }
+
+      const detail = await loadCloudKhatmaRoomDetail(cr.roomId);
+      if (!detail) {
+        showToast(
+          t('تعذر العثور على تفاصيل هذه الختمة في السحابة.', 'Could not find room details in cloud.'),
+          'err'
+        );
+        return;
+      }
+
+      if (detail.roomId === 'public') {
+        handleSelectRoom('public');
+        return;
+      }
+
+      const restored = await restoreKhatmaRoomApi({
+        roomId: detail.roomId,
+        dedicationTitle: detail.dedicationTitle,
+        creatorName: detail.creatorName,
+        deadlineDays: detail.deadlineDays,
+        parts: detail.parts,
+      });
+
+      if (restored.success && restored.roomId) {
+        if (restored.adminKey) {
+          safeLocalStorage.setItem(`bayan_khatma_admin_key_${restored.roomId}`, restored.adminKey);
+          setAdminSessionKey(restored.adminKey);
+          setIsAdminMode(true);
+        }
+        handleSelectRoom(restored.roomId);
+        showToast(
+          t(
+            `تمت استعادة ختمة «${detail.dedicationTitle}» من السحابة وتشغيلها بنجاح.`,
+            `Restored "${detail.dedicationTitle}" from cloud storage.`
+          )
+        );
+      } else {
+        handleSelectRoom(cr.roomId);
+      }
+    } catch {
+      showToast(
+        t('تعذر فتح أو استعادة الختمة من السحابة حالياً.', 'Could not open or restore Khatma room from cloud.'),
+        'err'
+      );
+    } finally {
+      setRestoringCloudRoomId(null);
+    }
+  };
+
   const filteredParts = parts.filter((p) => {
     if (filter === 'available') return p.claimedBy === null;
     if (filter === 'claimed') return p.claimedBy !== null && !p.isCompleted;
@@ -1127,6 +1257,84 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
           <Plus className="w-3.5 h-3.5 text-[#D9B45A]" />
           <span>{t('إنشاء ختمة عائلية خاصة', 'Create Private Family Khatma')}</span>
         </button>
+      </div>
+
+      {/* Persistent Cloud Sync Strip for Collective Khatma */}
+      <div className="p-3.5 rounded-2xl bg-[#FBF7EE] dark:bg-[#10161f] border border-[#8A6418]/25 dark:border-slate-800 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 text-xs text-[#4B4539] dark:text-slate-300">
+            <Cloud className="w-4 h-4 text-[#1F3A6E] dark:text-[#648CD4] shrink-0" />
+            <span>
+              {cloudUser
+                ? t(
+                    `الحفظ السحابي مفعّل (${cloudUser.displayName || cloudUser.email || ''})`,
+                    `Cloud backup active (${cloudUser.displayName || cloudUser.email || ''})`
+                  )
+                : t(
+                    'احفظ ختماتك الخاصة في السحابة الدائمة عبر حساب Google لتبقى محفوظة دائماً.',
+                    'Sign in with Google to permanently back up your Khatma rooms to the cloud.'
+                  )}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {cloudUser ? (
+              <>
+                <button
+                  type="button"
+                  disabled={isCloudSavingRoom}
+                  onClick={() => void handleSaveKhatmaRoomToCloud()}
+                  className="min-h-[36px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <CloudUpload className="w-3.5 h-3.5" />
+                  <span>{isCloudSavingRoom ? t('جارٍ الحفظ...', 'Saving...') : t('حفظ في السحابة', 'Save to Cloud')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void signOutUser()}
+                  className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-[#8A6418]/25 dark:border-slate-700 text-xs font-semibold text-[#5C5549] dark:text-slate-300 cursor-pointer"
+                >
+                  {t('خروج', 'Sign Out')}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={isCloudSigningIn}
+                onClick={() => void signInWithGoogle()}
+                className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <LogIn className="w-3.5 h-3.5 text-[#D9B45A]" />
+                <span>{isCloudSigningIn ? t('جارٍ الدخول...', 'Signing in...') : t('ربط حساب Google', 'Connect Google')}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {cloudUser && cloudRooms.length > 0 && (
+          <div className="pt-2 border-t border-[#8A6418]/15 dark:border-slate-800 flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-bold text-[#6B6251] dark:text-slate-400">
+              {t('ختماتك المحفوظة:', 'Saved rooms:')}
+            </span>
+            {cloudRooms.map((cr) => (
+              <button
+                key={cr.roomId}
+                type="button"
+                disabled={restoringCloudRoomId === cr.roomId}
+                onClick={() => void handleOpenCloudKhatmaRoom(cr)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer transition-colors disabled:opacity-60 ${
+                  cr.roomId === activeRoomId
+                    ? 'bg-[#1F3A6E] text-white border-[#D9B45A]'
+                    : 'bg-white dark:bg-slate-900 border-[#8A6418]/25 dark:border-slate-700 text-[#1B1A17] dark:text-slate-200 hover:border-[#D9B45A]'
+                }`}
+              >
+                {restoringCloudRoomId === cr.roomId
+                  ? t('جارٍ الاستعادة...', 'Restoring...')
+                  : `${cr.dedicationTitle.slice(0, 28)} (${formatLocalizedDigits(cr.completedCount, lang)}/${formatLocalizedDigits(30, lang)})`}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {roomLoadError && (
@@ -1354,7 +1562,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
         </div>
       </div>
 
-      {/* Filter Tabs */}
+      {/* Filter Tabs & Layout Mode Toggle */}
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-1 bg-[#EFE6D1] dark:bg-slate-900/90 p-1 rounded-2xl border border-[#8A6418]/20 dark:border-slate-800 overflow-x-auto max-w-full">
           {[
@@ -1392,18 +1600,164 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
             </button>
           ))}
         </div>
+
+        {/* Grid vs List View Mode Toggle */}
+        <div className="inline-flex items-center p-1 rounded-2xl bg-[#EFE6D1] dark:bg-slate-900/90 border border-[#8A6418]/20 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => setLayoutMode('grid')}
+            title={t('عرض شبكي', 'Grid View')}
+            aria-label={t('عرض شبكي للبطاقات', 'Grid view')}
+            className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+              layoutMode === 'grid'
+                ? 'bg-[#1f3a6e] text-white'
+                : 'text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
+            }`}
+          >
+            <span className="font-mono">⊞</span>
+            <span className="hidden sm:inline">{t('شبكة', 'Grid')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setLayoutMode('list')}
+            title={t('عرض قائمة مدمجة', 'Compact List View')}
+            aria-label={t('عرض قائمة مدمجة للجوال', 'Compact list view')}
+            className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+              layoutMode === 'list'
+                ? 'bg-[#1f3a6e] text-white'
+                : 'text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
+            }`}
+          >
+            <span className="font-mono">☰</span>
+            <span className="hidden sm:inline">{t('قائمة', 'List')}</span>
+          </button>
+        </div>
       </div>
 
-      {/* 30 Juz Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-        {filteredParts.map((part) => {
-          const isClaimed = part.claimedBy !== null;
-          const isDone = part.isCompleted;
-          const canManageThisPart = Boolean(claimTokens[String(part.juzNumber)] || isAdminMode);
-          const displayJuzTitle = getJuzLabel(part.juzNumber, lang);
-          const displaySurahsCovered = isEnglish
-            ? DEFAULT_JUZ_SURAS_EN[part.juzNumber] || part.surahsCovered
-            : part.surahsCovered;
+      {/* 30 Juz Render: List Mode vs Optimized Grid Mode */}
+      {layoutMode === 'list' ? (
+        <div className="rounded-2xl bg-[#FBF7EE] dark:bg-slate-900/90 border border-[#8A6418]/25 dark:border-slate-800 overflow-hidden shadow-sm divide-y divide-[#8A6418]/15 dark:divide-slate-800">
+          {filteredParts.map((part) => {
+            const isClaimed = part.claimedBy !== null;
+            const isDone = part.isCompleted;
+            const canManageThisPart = Boolean(claimTokens[String(part.juzNumber)] || isAdminMode);
+            const displayJuzTitle = getJuzLabel(part.juzNumber, lang);
+            const displaySurahsCovered = isEnglish
+              ? DEFAULT_JUZ_SURAS_EN[part.juzNumber] || part.surahsCovered
+              : part.surahsCovered;
+
+            return (
+              <div
+                key={part.juzNumber}
+                className={`p-3 sm:px-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                  isDone
+                    ? 'bg-[#EFE6D1]/60 dark:bg-[#1b1a14]/60'
+                    : isClaimed
+                    ? 'bg-[#FBF7EE] dark:bg-slate-900/60'
+                    : 'bg-white dark:bg-slate-950/70 hover:bg-[#F6EFDD]/40 dark:hover:bg-slate-800/40'
+                }`}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="w-8 h-8 rounded-xl bg-[#1F3A6E]/10 dark:bg-[#1f3a6e]/40 text-[#1F3A6E] dark:text-[#f6efdd] font-bold text-xs flex items-center justify-center font-mono tabular-nums border border-[#1F3A6E]/25 dark:border-[#2e5499]/50 shrink-0">
+                    {formatLocalizedDigits(part.juzNumber, lang)}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h4 className="font-bold text-xs sm:text-sm text-[#1B1A17] dark:text-white truncate">
+                        {displayJuzTitle}
+                      </h4>
+                      <span
+                        className={`text-[11px] font-semibold px-2 py-0.5 rounded-md ${
+                          isDone
+                            ? 'bg-[#D9B45A]/20 text-[#8A6418] dark:text-[#D9B45A]'
+                            : isClaimed
+                            ? 'bg-[#1F3A6E]/10 text-[#1F3A6E] dark:text-[#648CD4]'
+                            : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                        }`}
+                      >
+                        {isDone
+                          ? t('مكتمل ✓', 'Completed ✓')
+                          : isClaimed
+                          ? part.claimedBy
+                          : t('شاغر للحجز', 'Available')}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#5C5549] dark:text-slate-400 truncate mt-0.5">
+                      {displaySurahsCovered}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 shrink-0 pt-1 sm:pt-0 border-t sm:border-t-0 border-[#8A6418]/10 dark:border-slate-800">
+                  {!isClaimed ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClaimModalJuz(part.juzNumber);
+                        setClaimNameInput('');
+                      }}
+                      className="min-h-[36px] py-1.5 px-3.5 rounded-xl bg-[#1f3a6e] hover:bg-[#274888] text-white font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{t('احجز الجزء', 'Claim')}</span>
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleComplete(part.juzNumber)}
+                        disabled={!canManageThisPart}
+                        className={`min-h-[36px] py-1.5 px-3 rounded-xl font-semibold text-xs flex items-center gap-1.5 transition-colors ${
+                          !canManageThisPart
+                            ? 'bg-[#EFE6D1] dark:bg-slate-800/60 text-[#5C5549] dark:text-slate-400 cursor-not-allowed'
+                            : isDone
+                            ? 'bg-[#E4D7BA] hover:bg-[#d8c7a3] dark:bg-slate-800 text-[#1B1A17] dark:text-slate-200 cursor-pointer'
+                            : 'bg-[#d9b45a] hover:bg-[#e3c270] text-[#1b1a17] cursor-pointer'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>{isDone ? t('إلغاء الإتمام', 'Undo') : t('تمت القراءة', 'Mark Read')}</span>
+                      </button>
+
+                      {canManageThisPart && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenConfirmModal('withdraw', part.juzNumber)}
+                          aria-label={t('اعتذار عن الجزء', 'Withdraw from Juz')}
+                          className="min-h-[36px] min-w-[36px] p-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/60 border border-rose-400/40 text-rose-700 dark:text-rose-300 flex items-center justify-center transition-colors cursor-pointer"
+                        >
+                          <UserMinus className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </>
+                  )}
+
+                  {onNavigateToJuz && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigateToJuz(part.juzNumber)}
+                      aria-label={t('فتح الجزء في المصحف', "Open Juz in Mus'haf")}
+                      title={t("فتح الجزء في المصحف الشريف", "Open Juz in Mus'haf")}
+                      className="min-h-[36px] min-w-[36px] p-1.5 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-800 dark:hover:bg-slate-700 text-[#1B1A17] dark:text-slate-200 flex items-center justify-center transition-colors cursor-pointer"
+                    >
+                      <BookOpen className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+          {filteredParts.map((part) => {
+            const isClaimed = part.claimedBy !== null;
+            const isDone = part.isCompleted;
+            const canManageThisPart = Boolean(claimTokens[String(part.juzNumber)] || isAdminMode);
+            const displayJuzTitle = getJuzLabel(part.juzNumber, lang);
+            const displaySurahsCovered = isEnglish
+              ? DEFAULT_JUZ_SURAS_EN[part.juzNumber] || part.surahsCovered
+              : part.surahsCovered;
 
           return (
             <div
@@ -1589,6 +1943,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
           );
         })}
       </div>
+      )}
 
       {/* Claim Modal */}
       {claimModalJuz !== null && (
