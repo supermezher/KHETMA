@@ -157,8 +157,8 @@ export const TANZIL_RULE_MAP: Record<
   },
 };
 
-const COMBINING_MARK_RE = /[\u064B-\u065F\u0670\u06D6-\u06ED\u200C]/;
-export const WAQF_ONLY_RE = /^[\u06D6-\u06ED]+$/;
+const COMBINING_MARK_RE = /[\u064B-\u065F\u0670\u06D6-\u06ED\u08D3-\u08FF\u200C]/;
+export const WAQF_ONLY_RE = /^[\u06D6-\u06ED\u06DE]+$/;
 
 /**
  * Returns the indices inside a whitespace-split ayah `words` array that represent

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Play, Pause, SkipBack, SkipForward, Volume2, RotateCcw, Clock, Download, Sparkles, SlidersHorizontal, ChevronUp, ChevronDown, CheckCircle2, AlertCircle, EyeOff, X } from 'lucide-react';
-import { Reciter, RECITERS_LIST, getAyahAudioUrl, getReciterDisplayName, getReciterDisplayStyle } from '../data/reciters';
+import { Reciter, RECITERS_LIST, getRecitersByRiwayah, getAyahAudioUrl, getReciterDisplayName, getReciterDisplayStyle } from '../data/reciters';
+import type { RiwayahId } from '../data/quranEditions';
 import { SURAHS_LIST, getSurahDisplayName } from '../data/quranMetadata';
 import { isSurahCached, cacheSurahAudio, getCachedAudioBlobUrl } from '../utils/audioOfflineCache';
 import { toArabicIndic } from './khatma/KhatmaRing';
@@ -23,6 +24,7 @@ interface AudioPlayerBarProps {
   onHideBar?: () => void;
   selectedReciter?: Reciter;
   onSelectReciter?: (reciter: Reciter) => void;
+  activeRiwayah?: RiwayahId;
   playTriggerNonce?: number;
   stopAfterAyahMode?: boolean;
   memorizationRepeatTarget?: 1 | 2 | 3 | 'loop';
@@ -158,6 +160,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
   onHideBar,
   selectedReciter: propSelectedReciter,
   onSelectReciter: propOnSelectReciter,
+  activeRiwayah = 'hafs',
   playTriggerNonce = 0,
   stopAfterAyahMode = false,
   memorizationRepeatTarget = 1,
@@ -173,6 +176,26 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
   const [internalReciter, setInternalReciter] = useState<Reciter>(RECITERS_LIST[0]);
   const selectedReciter = propSelectedReciter || internalReciter;
   const setSelectedReciter = propOnSelectReciter || setInternalReciter;
+  const hafsReciters = React.useMemo(() => getRecitersByRiwayah('hafs'), []);
+  const warshReciters = React.useMemo(() => getRecitersByRiwayah('warsh'), []);
+  const renderReciterOptions = () => (
+    <>
+      <optgroup label={t('تلاوات برواية حفص عن عاصم', "Hafs 'an Asim")}>
+        {hafsReciters.map((r) => (
+          <option key={r.id} value={r.id}>
+            {getReciterDisplayName(r, lang)}
+          </option>
+        ))}
+      </optgroup>
+      <optgroup label={t('تلاوات برواية ورش عن نافع', "Warsh 'an Nafi")}>
+        {warshReciters.map((r) => (
+          <option key={r.id} value={r.id}>
+            {getReciterDisplayName(r, lang)}
+          </option>
+        ))}
+      </optgroup>
+    </>
+  );
   const surahMeta = SURAHS_LIST[surahNumber - 1];
   const displaySurahName = surahMeta ? getSurahDisplayName(surahMeta, lang) : surahName;
   const displayReciterName = getReciterDisplayName(selectedReciter, lang);
@@ -195,6 +218,8 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
   const [resolvedAudioSource, setResolvedAudioSource] = useState<{ forUrl: string; src: string } | null>(null);
   const [isMinimizedInFullScreen, setIsMinimizedInFullScreen] = useState<boolean>(false);
 
+  const downloadAbortRef = useRef<AbortController | null>(null);
+  const downloadTargetRef = useRef<string>('');
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const activeBlobUrlRef = useRef<string | null>(null);
   const repeatCounterRef = useRef<number>(1);
@@ -242,9 +267,16 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
   const audioUrl = getAyahAudioUrl(selectedReciter.serverKey, surahNumber, currentAyahNumber);
   const activeAudioSrc = resolvedAudioSource?.forUrl === audioUrl ? resolvedAudioSource.src : undefined;
 
-  // Check if current surah is already cached offline
+  // Check if current surah is already cached offline and abort stale download when target shifts
   useEffect(() => {
     let isMounted = true;
+    const nextKey = `${selectedReciter.serverKey}:${surahNumber}`;
+    if (downloadTargetRef.current && downloadTargetRef.current !== nextKey) {
+      downloadAbortRef.current?.abort();
+      downloadAbortRef.current = null;
+      setIsDownloading(false);
+      setDownloadProgress(null);
+    }
     setDownloadError(null);
     isSurahCached(selectedReciter.serverKey, surahNumber, totalAyahs).then((cached) => {
       if (isMounted) setIsDownloaded(cached);
@@ -253,6 +285,13 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
       isMounted = false;
     };
   }, [selectedReciter.serverKey, surahNumber, totalAyahs]);
+
+  useEffect(() => {
+    return () => {
+      downloadAbortRef.current?.abort();
+      downloadAbortRef.current = null;
+    };
+  }, []);
 
   // Attempt to load from offline cache first before setting <audio src> (avoids online network error before cache resolves)
   useEffect(() => {
@@ -575,6 +614,13 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
 
   const handleDownloadSurah = async () => {
     if (isDownloading || isDownloaded) return;
+    const targetKey = `${selectedReciter.serverKey}:${surahNumber}`;
+    const targetAudioUrl = audioUrl;
+    const controller = new AbortController();
+    downloadAbortRef.current?.abort();
+    downloadAbortRef.current = controller;
+    downloadTargetRef.current = targetKey;
+
     try {
       setIsDownloading(true);
       setDownloadError(null);
@@ -584,25 +630,38 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
         surahNumber,
         totalAyahs,
         (completed, total) => {
-          setDownloadProgress({ completed, total });
-        }
+          if (downloadTargetRef.current === targetKey && !controller.signal.aborted) {
+            setDownloadProgress({ completed, total });
+          }
+        },
+        controller.signal
       );
+      if (downloadTargetRef.current !== targetKey || controller.signal.aborted) return;
       setIsDownloaded(true);
-      const blobUrl = await getCachedAudioBlobUrl(audioUrl);
+      const blobUrl = await getCachedAudioBlobUrl(targetAudioUrl);
+      if (downloadTargetRef.current !== targetKey || controller.signal.aborted) {
+        if (blobUrl) URL.revokeObjectURL(blobUrl);
+        return;
+      }
       if (blobUrl) {
         if (activeBlobUrlRef.current) {
           URL.revokeObjectURL(activeBlobUrlRef.current);
         }
         activeBlobUrlRef.current = blobUrl;
-        setResolvedAudioSource({ forUrl: audioUrl, src: blobUrl });
+        setResolvedAudioSource({ forUrl: targetAudioUrl, src: blobUrl });
       }
     } catch (err: any) {
+      if (err?.name === 'AbortError' || controller.signal.aborted || downloadTargetRef.current !== targetKey) {
+        return;
+      }
       console.error('Audio download caching failed:', err);
       setDownloadError(err?.message || t('تعذر تحميل التلاوات', 'Failed to download audio'));
       setIsDownloaded(false);
     } finally {
-      setIsDownloading(false);
-      setDownloadProgress(null);
+      if (downloadTargetRef.current === targetKey) {
+        setIsDownloading(false);
+        setDownloadProgress(null);
+      }
     }
   };
 
@@ -775,13 +834,24 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                   aria-label={t('اختيار القارئ', 'Select reciter')}
                   className="min-h-[40px] flex-1 min-w-0 bg-white dark:bg-slate-900 border border-[#D9B45A]/30 dark:border-slate-700/80 rounded-xl text-xs font-bold text-[#1B1A17] dark:text-[#F6EFDD] py-1.5 px-2.5 outline-none cursor-pointer"
                 >
-                  {RECITERS_LIST.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {getReciterDisplayName(r, lang)}
-                    </option>
-                  ))}
+                  {renderReciterOptions()}
                 </select>
               </div>
+              {activeRiwayah &&
+                ((activeRiwayah === 'warsh' && selectedReciter.riwayahId !== 'warsh') ||
+                  (activeRiwayah === 'hafs' && selectedReciter.riwayahId !== 'hafs')) && (
+                  <p className="text-[11px] text-[#8A6418] dark:text-[#D9B45A] font-medium">
+                    {activeRiwayah === 'warsh'
+                      ? t(
+                          'ملاحظة: المصحف معروض برواية ورش بينما القارئ المختار يقرأ بحفص.',
+                          "Note: Mus'haf displays Warsh while the active reciter recites in Hafs."
+                        )
+                      : t(
+                          'ملاحظة: المصحف معروض برواية حفص بينما القارئ المختار يقرأ بورش.',
+                          "Note: Mus'haf displays Hafs while the active reciter recites in Warsh."
+                        )}
+                  </p>
+                )}
 
               {/* Repeat, Speed, Sync, Timer & Offline Cache */}
               <div className="pt-2.5 border-t border-[#D9B45A]/20 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -983,11 +1053,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                   aria-label={t('اختيار القارئ', 'Select reciter')}
                   className="bg-white dark:bg-slate-950/90 border border-[#D9B45A]/30 dark:border-slate-700/80 rounded-lg text-xs font-bold text-[#1B1A17] dark:text-[#F6EFDD] py-1.5 px-2 outline-none max-w-[165px] cursor-pointer"
                 >
-                  {RECITERS_LIST.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {getReciterDisplayName(r, lang)}
-                    </option>
-                  ))}
+                  {renderReciterOptions()}
                 </select>
 
                 <div className="flex items-center gap-1">
@@ -1068,11 +1134,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                   className="bg-white dark:bg-slate-950/90 border border-[#D9B45A]/30 dark:border-slate-700/80 rounded-lg text-xs font-bold text-[#1B1A17] dark:text-[#F6EFDD] py-1.5 px-2 outline-none max-w-[155px] cursor-pointer"
                   title={t('اختيار القارئ', 'Select reciter')}
                 >
-                  {RECITERS_LIST.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {getReciterDisplayName(r, lang)}
-                    </option>
-                  ))}
+                  {renderReciterOptions()}
                 </select>
               </div>
 
@@ -1380,11 +1442,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
               aria-label={t('اختيار القارئ', 'Select reciter')}
               className="min-h-[38px] bg-white dark:bg-slate-900 border border-[#D9B45A]/30 dark:border-slate-700/80 rounded-xl text-xs text-[#1B1A17] dark:text-[#F6EFDD] py-1.5 px-2.5 outline-none max-w-[175px] cursor-pointer"
             >
-              {RECITERS_LIST.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {getReciterDisplayName(r, lang)}
-                </option>
-              ))}
+              {renderReciterOptions()}
             </select>
 
             <button
@@ -1447,11 +1505,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                   aria-label={t('اختيار القارئ', 'Select reciter')}
                   className="min-h-[36px] bg-white dark:bg-slate-900 border border-[#D9B45A]/30 dark:border-slate-700/80 rounded-lg text-[11px] text-[#1B1A17] dark:text-[#F6EFDD] py-1 px-2 outline-none max-w-[140px]"
                 >
-                  {RECITERS_LIST.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {getReciterDisplayName(r, lang)}
-                    </option>
-                  ))}
+                  {renderReciterOptions()}
                 </select>
 
                 <button

@@ -13,6 +13,7 @@ import {
   getReciterDisplayName,
 } from '../data/reciters';
 import { SURAHS_LIST, getSurahDisplayName, getSurahFullTitle } from '../data/quranMetadata';
+import { MushafFontId, getMushafFontCssStack, loadSavedMushafFont } from '../data/quranEditions';
 import { formatLocalizedDigits, useLanguage } from '../utils/i18n';
 import {
   CardAspectRatio,
@@ -26,11 +27,11 @@ import {
   detectSupportedVideoFormat,
 } from '../utils/ayahCardHelpers';
 
-// Static ES imports for Vite bundling without CORS taint
-import dawnSkyImg from '../assets/images/nature_dawn_sky_1794694801473.jpg';
-import nightStarsImg from '../assets/images/nature_night_stars_1794694801646.jpg';
-import calmOceanImg from '../assets/images/nature_calm_ocean_1794694801737.jpg';
-import mistyForestImg from '../assets/images/nature_misty_forest_1794694802806.jpg';
+// Static ES imports for Vite bundling without CORS taint (optimized WebP)
+import dawnSkyImg from '../assets/images/nature_dawn_sky_1794694801473.webp';
+import nightStarsImg from '../assets/images/nature_night_stars_1794694801646.webp';
+import calmOceanImg from '../assets/images/nature_calm_ocean_1794694801737.webp';
+import mistyForestImg from '../assets/images/nature_misty_forest_1794694802806.webp';
 
 export interface SocialShareModalProps {
   isOpen: boolean;
@@ -39,6 +40,7 @@ export interface SocialShareModalProps {
   surahName: string;
   surahNumber?: number;
   selectedReciter?: Reciter;
+  mushafFont?: MushafFontId;
   initialReflectionText?: string;
   initialReflectionDir?: 'rtl' | 'ltr';
   initialReflectionLabel?: string;
@@ -160,6 +162,7 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
   surahName,
   surahNumber = 1,
   selectedReciter,
+  mushafFont,
   initialReflectionText,
   initialReflectionDir = 'rtl',
   initialReflectionLabel,
@@ -536,7 +539,8 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
 
       // 5. Measure & Auto-Fit Ayah Text
       const fullAyahText = `﴿ ${ayah.text} ﴾`;
-      const ayahFontFamily = `"Amiri Quran", "Amiri", serif`;
+      const activeFontStack = getMushafFontCssStack(mushafFont ?? loadSavedMushafFont());
+      const ayahFontFamily = activeFontStack;
       const lineHeightMult = 2.05;
 
       let resolvedFontPx = Math.round(manualFontSize * scale);
@@ -771,6 +775,7 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
       highlightAllah,
       showQr,
       showReciterCredit,
+      mushafFont,
     ]
   );
 

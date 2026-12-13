@@ -881,8 +881,8 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
                           </span>
                         )}
                         {isThisItemActive && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#D9B45A]/20 text-[#8A6418] dark:text-[#D9B45A] text-[10px] font-sans border border-[#8A6418]/35 animate-pulse">
-                            <span className="w-1.5 h-1.5 rounded-full bg-[#D9B45A] animate-ping" />
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#D9B45A]/20 text-[#8A6418] dark:text-[#D9B45A] text-[10px] font-sans border border-[#8A6418]/35">
+                            <Volume2 className="w-3 h-3 shrink-0" />
                             <span>{isEnglish ? 'Playing' : 'جارٍ الاستماع'}</span>
                           </span>
                         )}

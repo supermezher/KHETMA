@@ -103,6 +103,7 @@ describe('Server hardening: JSON error handler, path normalization, CSP & rate l
     expect(csp).toContain('https://api.alquran.cloud');
     expect(csp).toContain('https://api.quran.com');
     expect(csp).toContain('https://everyayah.com');
+    expect(csp).toContain('https://raw.githubusercontent.com');
     expect(csp).toContain("frame-ancestors 'self'");
   });
 

@@ -122,7 +122,7 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
           "font-src 'self' https://fonts.gstatic.com data:",
           "img-src 'self' data: blob: https://*.googleusercontent.com",
           "media-src 'self' blob: data: https://everyayah.com",
-          "connect-src 'self' https://api.alquran.cloud https://api.quran.com https://everyayah.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.googleapis.com",
+          "connect-src 'self' https://api.alquran.cloud https://api.quran.com https://everyayah.com https://raw.githubusercontent.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.googleapis.com",
           "frame-src 'self' https://famous-operative-5drm3.firebaseapp.com https://accounts.google.com",
           "worker-src 'self' blob:",
           "manifest-src 'self'",

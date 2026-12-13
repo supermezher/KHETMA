@@ -1,6 +1,12 @@
 import { SURAHS_LIST, SurahMeta } from './quranMetadata';
 import { idbCount, idbGet, idbGetAllValues, idbSet } from '../utils/quranIndexedDb';
 import { normalizeArabicText } from '../utils/arabicNormalize';
+import {
+  DEFAULT_RIWAYAH_ID,
+  RiwayahId,
+  buildRiwayahEditionUrl,
+  getRiwayahMeta,
+} from './quranEditions';
 
 export interface Ayah {
   numberInSurah: number;
@@ -21,6 +27,7 @@ export interface SurahData {
   meta: SurahMeta;
   bismillahPre: boolean;
   ayahs: Ayah[];
+  riwayahId?: RiwayahId;
 }
 
 export interface MushafPageAyah extends Ayah {
@@ -33,6 +40,7 @@ export interface MushafPageAyah extends Ayah {
 export interface MushafPageData {
   pageNumber: number;
   ayahs: MushafPageAyah[];
+  riwayahId?: RiwayahId;
 }
 
 /**
@@ -103,9 +111,9 @@ export function getTafsirEditionDescription(edition: TafsirEdition, lang: 'ar' |
   return lang === 'en' ? edition.descriptionEn : edition.description;
 }
 
-const MARKS = '[\\u064B-\\u065F\\u0670\\u06D6-\\u06ED\\u200C\\u0640]*';
+const MARKS = '[\\u064B-\\u065F\\u0670\\u06D6-\\u06ED\\u08D3-\\u08FF\\u200C-\\u200F\\u0640]*';
 const LEADING_BISMILLAH_RE = new RegExp(
-  `^\\s*ب${MARKS}س${MARKS}م${MARKS}\\s+[ٱا]ل${MARKS}ل${MARKS}ه${MARKS}\\s+[ٱا]ل${MARKS}ر${MARKS}ح${MARKS}م${MARKS}ن${MARKS}\\s+[ٱا]ل${MARKS}ر${MARKS}ح${MARKS}ي${MARKS}م${MARKS}\\s*`,
+  `^\\s*ب${MARKS}س${MARKS}م${MARKS}\\s+[ٱا]${MARKS}ل${MARKS}ل${MARKS}ه${MARKS}\\s+[ٱا]${MARKS}ل${MARKS}ر${MARKS}ح${MARKS}م${MARKS}ن${MARKS}\\s+[ٱا]${MARKS}ل${MARKS}ر${MARKS}ح${MARKS}ي${MARKS}م${MARKS}\\s*`,
   'u'
 );
 
@@ -114,11 +122,14 @@ export function sanitizeAyahText(
   surahNumber: number,
   ayahNumber: number
 ): string {
-  const withoutBom = (text || '').replace(/^\uFEFF/, '').trim();
+  const cleaned = (text || '')
+    .replace(/[\uFEFF\u200E\u200F]/g, '')
+    .replace(/\u06DE([^\s])/g, '\u06DE $1')
+    .trim();
   if (surahNumber !== 1 && ayahNumber === 1) {
-    return withoutBom.replace(LEADING_BISMILLAH_RE, '').trim();
+    return cleaned.replace(LEADING_BISMILLAH_RE, '').trim();
   }
-  return withoutBom;
+  return cleaned;
 }
 
 export function cleanupLegacySurahLocalStorage(): void {
@@ -365,17 +376,95 @@ const BUNDLED_OFFLINE_SURAHS: Record<number, SurahData> = {
   },
 };
 
-export async function getSurahData(surahNumber: number): Promise<SurahData> {
+export function getSurahCacheKey(surahNumber: number, riwayah: RiwayahId = DEFAULT_RIWAYAH_ID): string {
   const safeNum = Math.min(114, Math.max(1, Math.floor(surahNumber)));
-  const cacheKey = `surah_${safeNum}`;
+  return riwayah === 'hafs' ? `surah_${safeNum}` : `riwayah:${riwayah}:surah_${safeNum}`;
+}
+
+export function getPageCacheKey(pageNumber: number, riwayah: RiwayahId = DEFAULT_RIWAYAH_ID): string {
+  const safePage = Math.min(604, Math.max(1, Math.floor(pageNumber)));
+  return riwayah === 'hafs' ? `page_${safePage}` : `riwayah:${riwayah}:page_${safePage}`;
+}
+
+export async function getSurahData(
+  surahNumber: number,
+  riwayah: RiwayahId = DEFAULT_RIWAYAH_ID
+): Promise<SurahData> {
+  const safeNum = Math.min(114, Math.max(1, Math.floor(surahNumber)));
+  const safeRiwayah = getRiwayahMeta(riwayah).id;
+  const cacheKey = getSurahCacheKey(safeNum, safeRiwayah);
 
   const cached = await idbGet<SurahData>('surahs', cacheKey);
-  if (cached && Array.isArray(cached.ayahs) && cached.ayahs.length > 0) {
+  if (
+    cached &&
+    Array.isArray(cached.ayahs) &&
+    cached.ayahs.length > 0 &&
+    (cached.riwayahId ?? 'hafs') === safeRiwayah
+  ) {
     return cached;
   }
 
   const meta = SURAHS_LIST[safeNum - 1] || SURAHS_LIST[0];
   const bismillahPre = safeNum !== 1 && safeNum !== 9;
+
+  // Non-Hafs Qira'at: fetch verified Riwayah script and pair 1:1 with Hafs page/juz/hizb/tafsir coordinates
+  if (safeRiwayah !== 'hafs') {
+    const riwayahMeta = getRiwayahMeta(safeRiwayah);
+    const editionSlug = riwayahMeta.apiEdition;
+    if (!editionSlug) {
+      throw new Error(`إصدار رواية ${riwayahMeta.nameAr} غير متاح حالياً.`);
+    }
+    try {
+      const [riwayahRes, hafsRef] = await Promise.all([
+        fetch(buildRiwayahEditionUrl(editionSlug, safeNum)),
+        getSurahData(safeNum, 'hafs').catch(() => null),
+      ]);
+
+      if (!riwayahRes.ok) {
+        throw new Error(`HTTP ${riwayahRes.status}`);
+      }
+
+      const riwayahJson = await riwayahRes.json();
+      const chapterItems: Array<{ verse?: number; text?: string }> = Array.isArray(riwayahJson?.chapter)
+        ? riwayahJson.chapter
+        : [];
+      if (chapterItems.length === 0) {
+        throw new Error('Empty Riwayah chapter payload');
+      }
+
+      const hafsMap = new Map<number, Ayah>();
+      hafsRef?.ayahs.forEach((a) => hafsMap.set(a.numberInSurah, a));
+
+      const ayahs: Ayah[] = chapterItems.map((item, idx) => {
+        const numInSurah = Number(item.verse || idx + 1);
+        const refAyah = hafsMap.get(numInSurah);
+        return {
+          numberInSurah: numInSurah,
+          overallNumber: refAyah?.overallNumber || numInSurah,
+          text: sanitizeAyahText(String(item.text || ''), safeNum, numInSurah),
+          tafsir: refAyah?.tafsir || 'التفسير الميسر غير متوفر مؤقتاً لهذه الآية.',
+          juz: refAyah?.juz || meta.juzNumber,
+          page: refAyah?.page || meta.startPage,
+          hizbQuarter: refAyah?.hizbQuarter || 1,
+        };
+      });
+
+      const surahData: SurahData = {
+        meta,
+        bismillahPre,
+        ayahs,
+        riwayahId: safeRiwayah,
+      };
+      await idbSet('surahs', cacheKey, surahData);
+      return surahData;
+    } catch (err) {
+      throw new Error(
+        err instanceof Error && err.message
+          ? `تعذر جلب سورة ${meta.name} برواية ${riwayahMeta.nameAr}: ${err.message}`
+          : `تعذر جلب سورة ${meta.name} برواية ${riwayahMeta.nameAr}، تحقق من الاتصال بالإنترنت.`
+      );
+    }
+  }
 
   try {
     const [uthmaniRes, tajweedRes, tafsirRes] = await Promise.all([
@@ -429,13 +518,13 @@ export async function getSurahData(surahNumber: number): Promise<SurahData> {
       };
     });
 
-    const surahData: SurahData = { meta, bismillahPre, ayahs };
+    const surahData: SurahData = { meta, bismillahPre, ayahs, riwayahId: 'hafs' };
     await idbSet('surahs', cacheKey, surahData);
     return surahData;
   } catch (err) {
     const bundled = BUNDLED_OFFLINE_SURAHS[safeNum];
     if (bundled) {
-      return bundled;
+      return { ...bundled, riwayahId: 'hafs' };
     }
     throw new Error(
       err instanceof Error && err.message
@@ -447,7 +536,8 @@ export async function getSurahData(surahNumber: number): Promise<SurahData> {
 
 export function assembleMushafPageFromSurahs(
   pageNumber: number,
-  surahs: SurahData[]
+  surahs: SurahData[],
+  riwayah: RiwayahId = DEFAULT_RIWAYAH_ID
 ): MushafPageData | null {
   const safePage = Math.min(604, Math.max(1, Math.floor(Number.isFinite(pageNumber) ? pageNumber : 1)));
   if (!Array.isArray(surahs) || surahs.length === 0) return null;
@@ -455,6 +545,8 @@ export function assembleMushafPageFromSurahs(
   const uniqueBySurah = new Map<number, SurahData>();
   for (const s of surahs) {
     const sNum = s?.meta?.number;
+    const sRiwayah = s?.riwayahId ?? 'hafs';
+    if (sRiwayah !== riwayah) continue;
     if (!sNum || !Array.isArray(s.ayahs) || s.ayahs.length === 0) continue;
     if (!uniqueBySurah.has(sNum)) {
       uniqueBySurah.set(sNum, s);
@@ -488,16 +580,66 @@ export function assembleMushafPageFromSurahs(
   }
 
   if (ayahs.length === 0) return null;
-  return { pageNumber: safePage, ayahs };
+  return { pageNumber: safePage, ayahs, riwayahId: riwayah };
 }
 
-export async function getMushafPageData(pageNumber: number): Promise<MushafPageData> {
+export async function getMushafPageData(
+  pageNumber: number,
+  riwayah: RiwayahId = DEFAULT_RIWAYAH_ID
+): Promise<MushafPageData> {
   const safePage = Math.min(604, Math.max(1, Math.floor(pageNumber)));
-  const cacheKey = `page_${safePage}`;
+  const safeRiwayah = getRiwayahMeta(riwayah).id;
+  const cacheKey = getPageCacheKey(safePage, safeRiwayah);
 
   const cached = await idbGet<MushafPageData>('pages', cacheKey);
-  if (cached && Array.isArray(cached.ayahs) && cached.ayahs.length > 0) {
+  if (
+    cached &&
+    Array.isArray(cached.ayahs) &&
+    cached.ayahs.length > 0 &&
+    (cached.riwayahId ?? 'hafs') === safeRiwayah
+  ) {
     return cached;
+  }
+
+  if (safeRiwayah !== 'hafs') {
+    const riwayahMeta = getRiwayahMeta(safeRiwayah);
+    try {
+      // Check if needed Surahs for this Riwayah are already cached in IndexedDB
+      const cachedSurahs = await idbGetAllValues<SurahData>('surahs');
+      const localAssembled = assembleMushafPageFromSurahs(safePage, cachedSurahs, safeRiwayah);
+      if (localAssembled && localAssembled.ayahs.length > 0) {
+        await idbSet('pages', cacheKey, localAssembled);
+        return localAssembled;
+      }
+
+      // Resolve surah boundaries & tafsir from the Hafs reference page, then load matching Riwayah Surahs
+      const hafsPage = await getMushafPageData(safePage, 'hafs');
+      const surahNums = Array.from(new Set(hafsPage.ayahs.map((a) => a.surahNumber)));
+      const riwayahSurahs = await Promise.all(surahNums.map((sNum) => getSurahData(sNum, safeRiwayah)));
+
+      const surahLookup = new Map<number, SurahData>();
+      riwayahSurahs.forEach((s) => surahLookup.set(s.meta.number, s));
+
+      const ayahs: MushafPageAyah[] = hafsPage.ayahs.map((hAyah) => {
+        const rSurah = surahLookup.get(hAyah.surahNumber);
+        const rAyah = rSurah?.ayahs.find((a) => a.numberInSurah === hAyah.numberInSurah);
+        return {
+          ...hAyah,
+          text: rAyah?.text || hAyah.text,
+          tajweedText: undefined,
+        };
+      });
+
+      const pageData: MushafPageData = { pageNumber: safePage, ayahs, riwayahId: safeRiwayah };
+      await idbSet('pages', cacheKey, pageData);
+      return pageData;
+    } catch (err) {
+      throw new Error(
+        err instanceof Error && err.message
+          ? `تعذر تحميل الصفحة ${safePage} برواية ${riwayahMeta.nameAr}: ${err.message}`
+          : `تعذر تحميل الصفحة ${safePage} برواية ${riwayahMeta.nameAr}، تأكد من اتصالك بالإنترنت.`
+      );
+    }
   }
 
   try {
@@ -554,17 +696,18 @@ export async function getMushafPageData(pageNumber: number): Promise<MushafPageD
       };
     });
 
-    const pageData: MushafPageData = { pageNumber: safePage, ayahs };
+    const pageData: MushafPageData = { pageNumber: safePage, ayahs, riwayahId: 'hafs' };
     await idbSet('pages', cacheKey, pageData);
     return pageData;
   } catch (err) {
     // Offline fallback: reconstruct any Mus'haf page from downloaded IndexedDB surahs + bundled offline surahs
     try {
       const cachedSurahs = await idbGetAllValues<SurahData>('surahs');
-      const reconstructed = assembleMushafPageFromSurahs(safePage, [
-        ...cachedSurahs,
-        ...Object.values(BUNDLED_OFFLINE_SURAHS),
-      ]);
+      const reconstructed = assembleMushafPageFromSurahs(
+        safePage,
+        [...cachedSurahs, ...Object.values(BUNDLED_OFFLINE_SURAHS)],
+        'hafs'
+      );
       if (reconstructed && reconstructed.ayahs.length > 0) {
         return reconstructed;
       }
@@ -572,7 +715,8 @@ export async function getMushafPageData(pageNumber: number): Promise<MushafPageD
       // Fallback directly to bundled surahs if IndexedDB is unavailable
       const bundledPage = assembleMushafPageFromSurahs(
         safePage,
-        Object.values(BUNDLED_OFFLINE_SURAHS)
+        Object.values(BUNDLED_OFFLINE_SURAHS),
+        'hafs'
       );
       if (bundledPage && bundledPage.ayahs.length > 0) {
         return bundledPage;
@@ -729,12 +873,16 @@ export async function getSurahAudioSegments(
   }
 }
 
-export async function searchQuranAyahs(query: string): Promise<QuranSearchMatch[]> {
+export async function searchQuranAyahs(
+  query: string,
+  riwayah: RiwayahId = DEFAULT_RIWAYAH_ID
+): Promise<QuranSearchMatch[]> {
   const normalizedQuery = normalizeArabicText(query);
   if (!normalizedQuery || normalizedQuery.length < 2) {
     return [];
   }
 
+  const safeRiwayah = getRiwayahMeta(riwayah).id;
   const results: QuranSearchMatch[] = [];
   const seen = new Set<string>();
 
@@ -745,10 +893,13 @@ export async function searchQuranAyahs(query: string): Promise<QuranSearchMatch[
     results.push(m);
   };
 
-  // 1) Search cached surahs in IndexedDB + bundled offline surahs
+  // 1) Search cached surahs in IndexedDB matching the active Riwayah (+ bundled Hafs fallback)
   try {
     const cachedSurahs = await idbGetAllValues<SurahData>('surahs');
-    const pools = [...cachedSurahs, ...Object.values(BUNDLED_OFFLINE_SURAHS)];
+    const pools = [
+      ...cachedSurahs.filter((s) => (s?.riwayahId ?? 'hafs') === safeRiwayah),
+      ...(safeRiwayah === 'hafs' ? Object.values(BUNDLED_OFFLINE_SURAHS) : []),
+    ];
     for (const surah of pools) {
       if (!surah?.meta || !Array.isArray(surah.ayahs)) continue;
       for (const ayah of surah.ayahs) {
@@ -768,7 +919,7 @@ export async function searchQuranAyahs(query: string): Promise<QuranSearchMatch[
     // Continue to online search
   }
 
-  // 2) Online AlQuran Cloud search across entire Mus'haf
+  // 2) Online AlQuran Cloud search across entire Mus'haf (coordinates align 1:1 with all Qira'at)
   try {
     const res = await fetch(
       `https://api.alquran.cloud/v1/search/${encodeURIComponent(normalizedQuery)}/all/quran-simple-clean`
@@ -798,14 +949,27 @@ export async function searchQuranAyahs(query: string): Promise<QuranSearchMatch[
   return results;
 }
 
-export async function getOfflineCachedSurahsCount(): Promise<number> {
-  const count = await idbCount('surahs');
-  return Math.max(Object.keys(BUNDLED_OFFLINE_SURAHS).length, count);
+export async function getOfflineCachedSurahsCount(
+  riwayah: RiwayahId = DEFAULT_RIWAYAH_ID
+): Promise<number> {
+  const safeRiwayah = getRiwayahMeta(riwayah).id;
+  try {
+    const cachedSurahs = await idbGetAllValues<SurahData>('surahs');
+    const matchingCount = cachedSurahs.filter((s) => (s?.riwayahId ?? 'hafs') === safeRiwayah).length;
+    return safeRiwayah === 'hafs'
+      ? Math.max(Object.keys(BUNDLED_OFFLINE_SURAHS).length, matchingCount)
+      : matchingCount;
+  } catch {
+    const count = await idbCount('surahs');
+    return Math.max(Object.keys(BUNDLED_OFFLINE_SURAHS).length, count);
+  }
 }
 
 export async function downloadFullQuranOffline(
-  onProgress?: (progress: { completed: number; total: number; failed: number }) => void
+  onProgress?: (progress: { completed: number; total: number; failed: number }) => void,
+  riwayah: RiwayahId = DEFAULT_RIWAYAH_ID
 ): Promise<{ completed: number; total: number; failed: number }> {
+  const safeRiwayah = getRiwayahMeta(riwayah).id;
   const total = 114;
   let completed = 0;
   let failed = 0;
@@ -818,7 +982,7 @@ export async function downloadFullQuranOffline(
     while (cursor < surahNumbers.length) {
       const surahNum = surahNumbers[cursor++];
       try {
-        await getSurahData(surahNum);
+        await getSurahData(surahNum, safeRiwayah);
         completed++;
       } catch {
         failed++;

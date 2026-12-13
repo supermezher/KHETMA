@@ -9,6 +9,7 @@
 @layer base {
   :root {
     --font-quran: 'Amiri Quran', 'Amiri', serif;
+    --font-quran-active: 'Amiri Quran', 'Amiri', serif;
     --font-naskh: 'Noto Naskh Arabic', 'Amiri', serif;
     --font-cairo: 'Cairo', ui-sans-serif, system-ui, sans-serif;
     --font-kufi: 'Reem Kufi', 'Cairo', sans-serif;
@@ -67,7 +68,7 @@
 }
 
 .font-quran {
-  font-family: 'Amiri Quran', 'Amiri', serif;
+  font-family: var(--font-quran-active, 'Amiri Quran', 'Amiri', serif);
   line-height: 2.45;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;

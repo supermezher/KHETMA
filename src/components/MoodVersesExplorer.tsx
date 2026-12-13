@@ -9,17 +9,49 @@ import {
 } from '../data/moodVerses';
 import { SURAHS_LIST, getSurahFullTitle } from '../data/quranMetadata';
 import { formatLocalizedDigits, useLanguage } from '../utils/i18n';
-import { HeartHandshake, ShieldAlert, Activity, Sparkles, Sun, BookOpen } from 'lucide-react';
+import { copyTextToClipboard, formatAyahClipboardText } from '../utils/phase2Helpers';
+import {
+  HeartHandshake,
+  ShieldAlert,
+  Activity,
+  Sparkles,
+  Sun,
+  BookOpen,
+  Volume2,
+  Pause,
+  Share2,
+  Copy,
+  Check,
+} from 'lucide-react';
 
 interface MoodVersesExplorerProps {
   onNavigateToAyah: (surahNumber: number, ayahNumber: number) => void;
+  onPlayAyahAudio?: (surahNumber: number, ayahNumber: number) => void;
+  onPauseAudio?: () => void;
+  activeAudioSurahNumber?: number;
+  activeAudioAyahNumber?: number;
+  isPlayingAudio?: boolean;
+  onShareVerse?: (payload: {
+    surahNumber: number;
+    surahName: string;
+    arabicText: string;
+    ayahNumber: number;
+    reflectionText: string;
+  }) => void;
 }
 
 export const MoodVersesExplorer: React.FC<MoodVersesExplorerProps> = ({
   onNavigateToAyah,
+  onPlayAyahAudio,
+  onPauseAudio,
+  activeAudioSurahNumber,
+  activeAudioAyahNumber,
+  isPlayingAudio = false,
+  onShareVerse,
 }) => {
   const { lang, isEnglish, t } = useLanguage();
   const [selectedCategory, setSelectedCategory] = useState<MoodVerseCategory>(MOOD_CATEGORIES[0]);
+  const [copiedVerseKey, setCopiedVerseKey] = useState<string | null>(null);
 
   const getIcon = (iconName: string) => {
     switch (iconName) {
@@ -98,13 +130,21 @@ export const MoodVersesExplorer: React.FC<MoodVersesExplorerProps> = ({
           const surahTitle = surahMeta
             ? getSurahFullTitle(surahMeta, lang)
             : t(`سورة ${v.surahName}`, `Surah ${v.surahName}`);
+          const verseKey = `${selectedCategory.id}:${v.surahNumber}:${v.ayahNumber}:${idx}`;
+          const isCopied = copiedVerseKey === verseKey;
+          const isThisPlaying =
+            isPlayingAudio &&
+            activeAudioSurahNumber === v.surahNumber &&
+            activeAudioAyahNumber === v.ayahNumber;
+          const reflectionText = getMoodVerseReflection(v, lang);
+
           return (
             <div
-              key={idx}
+              key={verseKey}
               className="p-5 sm:p-6 rounded-2xl bg-white dark:bg-[#131c28] border border-[#D9B45A]/25 dark:border-slate-800 shadow-lg space-y-4 transition-colors"
             >
-              {/* Header with clean unboxed Surah metadata */}
-              <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#D9B45A]/15 dark:border-slate-800">
+              {/* Header with clean unboxed Surah metadata & quick actions */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#D9B45A]/15 dark:border-slate-800">
                 <div className="text-xs font-bold text-[#8A6418] dark:text-[#D9B45A] tabular-nums">
                   <span>{surahTitle}</span>
                   <span className="mx-1.5" aria-hidden="true">·</span>
@@ -113,14 +153,98 @@ export const MoodVersesExplorer: React.FC<MoodVersesExplorerProps> = ({
                   </span>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => onNavigateToAyah(v.surahNumber, v.ayahNumber)}
-                  className="min-h-[38px] py-1.5 px-3 rounded-xl bg-[#F6EFDD] dark:bg-slate-900 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 border border-[#D9B45A]/30 dark:border-slate-700 text-[#1B1A17] dark:text-[#F6EFDD] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <BookOpen className="w-3.5 h-3.5 text-[#8A6418] dark:text-[#D9B45A]" />
-                  <span>{t('فتح في المصحف', "Open in Mus'haf")}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {onPlayAyahAudio && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isThisPlaying && onPauseAudio) {
+                          onPauseAudio();
+                        } else {
+                          onPlayAyahAudio(v.surahNumber, v.ayahNumber);
+                        }
+                      }}
+                      className={`min-h-[38px] py-1.5 px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                        isThisPlaying
+                          ? 'bg-[#D9B45A] border-[#8A6418] text-[#1B1A17] font-bold'
+                          : 'bg-[#F6EFDD] dark:bg-slate-900 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 border-[#D9B45A]/30 dark:border-slate-700 text-[#1B1A17] dark:text-[#F6EFDD]'
+                      }`}
+                    >
+                      {isThisPlaying ? (
+                        <>
+                          <Pause className="w-3.5 h-3.5 fill-current" />
+                          <span>{t('إيقاف', 'Pause')}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Volume2 className="w-3.5 h-3.5 text-[#8A6418] dark:text-[#D9B45A]" />
+                          <span>{t('استماع', 'Listen')}</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const text = formatAyahClipboardText({
+                        ayahText: v.arabicText,
+                        surahTitle,
+                        ayahNumber: v.ayahNumber,
+                        tafsirText: reflectionText,
+                        tafsirTitle: t('لمسة بلسم لقلبك', 'Reflection for Your Heart'),
+                        isEnglish,
+                      });
+                      const ok = await copyTextToClipboard(text);
+                      if (ok) {
+                        setCopiedVerseKey(verseKey);
+                        setTimeout(() => {
+                          setCopiedVerseKey((prev) => (prev === verseKey ? null : prev));
+                        }, 2000);
+                      }
+                    }}
+                    className={`min-h-[38px] py-1.5 px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                      isCopied
+                        ? 'bg-emerald-600/15 border-emerald-600/50 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-[#F6EFDD] dark:bg-slate-900 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 border-[#D9B45A]/30 dark:border-slate-700 text-[#1B1A17] dark:text-[#F6EFDD]'
+                    }`}
+                  >
+                    {isCopied ? (
+                      <Check className="w-3.5 h-3.5" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5 text-[#8A6418] dark:text-[#D9B45A]" />
+                    )}
+                    <span>{isCopied ? t('تم النسخ', 'Copied') : t('نسخ', 'Copy')}</span>
+                  </button>
+
+                  {onShareVerse && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onShareVerse({
+                          surahNumber: v.surahNumber,
+                          surahName: v.surahName,
+                          arabicText: v.arabicText,
+                          ayahNumber: v.ayahNumber,
+                          reflectionText,
+                        })
+                      }
+                      className="min-h-[38px] py-1.5 px-3 rounded-xl bg-[#F6EFDD] dark:bg-slate-900 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 border border-[#D9B45A]/30 dark:border-slate-700 text-[#1B1A17] dark:text-[#F6EFDD] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Share2 className="w-3.5 h-3.5 text-[#8A6418] dark:text-[#D9B45A]" />
+                      <span>{t('بطاقة', 'Share')}</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => onNavigateToAyah(v.surahNumber, v.ayahNumber)}
+                    className="min-h-[38px] py-1.5 px-3 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/40 text-[#F6EFDD] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <BookOpen className="w-3.5 h-3.5 text-[#D9B45A]" />
+                    <span>{t('فتح في المصحف', "Open in Mus'haf")}</span>
+                  </button>
+                </div>
               </div>
 
               {/* Quran Ayah Text */}
@@ -149,7 +273,7 @@ export const MoodVersesExplorer: React.FC<MoodVersesExplorerProps> = ({
                     {t('لمسة بلسم لقلبك:', 'Reflection for Your Heart:')}
                   </strong>
                   <p className="text-[#1B1A17] dark:text-[#F6EFDD] leading-relaxed">
-                    {getMoodVerseReflection(v, lang)}
+                    {reflectionText}
                   </p>
                 </div>
               </div>
@@ -160,3 +284,4 @@ export const MoodVersesExplorer: React.FC<MoodVersesExplorerProps> = ({
     </div>
   );
 };
+

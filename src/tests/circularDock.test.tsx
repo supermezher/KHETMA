@@ -23,7 +23,6 @@ describe('CircularGlassDock & dock unification routing', () => {
       'mood',
       'analytics',
       'journal',
-      'flutter-arch',
     ];
     for (const view of navigationViews) {
       expect(resolveCircularDockMode({ activeView: view, isFullScreenReading: false })).toBe('navigation');

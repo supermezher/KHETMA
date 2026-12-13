@@ -11,10 +11,14 @@ import {
   Check,
   X,
   Edit3,
+  Volume2,
+  Pause,
+  Copy,
 } from 'lucide-react';
 import { SURAHS_LIST, getSurahFullTitle } from '../data/quranMetadata';
 import { buildUserBackupPayload } from '../utils/userBackup';
 import { formatLocalizedDigits, useLanguage } from '../utils/i18n';
+import { copyTextToClipboard } from '../utils/phase2Helpers';
 import {
   BOOKMARKS_UPDATED_EVENT,
   BOOKMARK_LABELS,
@@ -40,6 +44,11 @@ interface QuranJournalProps {
   onDeleteNote: (ayahId: number) => void;
   onUpdateNote?: (ayahId: number, newText: string) => void;
   onNavigateToAyah?: (surahNumber: number, ayahNumber: number) => void;
+  onPlayAyahAudio?: (surahNumber: number, ayahNumber: number) => void;
+  onPauseAudio?: () => void;
+  activeAudioSurahNumber?: number;
+  activeAudioAyahNumber?: number;
+  isPlayingAudio?: boolean;
 }
 
 export const QuranJournal: React.FC<QuranJournalProps> = ({
@@ -47,12 +56,18 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
   onDeleteNote,
   onUpdateNote,
   onNavigateToAyah,
+  onPlayAyahAudio,
+  onPauseAudio,
+  activeAudioSurahNumber,
+  activeAudioAyahNumber,
+  isPlayingAudio = false,
 }) => {
   const { lang, isEnglish, t } = useLanguage();
   const [activeTab, setActiveTab] = useState<'notes' | 'bookmarks'>('notes');
   const [searchTerm, setSearchTerm] = useState('');
   const [editingAyahId, setEditingAyahId] = useState<number | null>(null);
   const [editingDraft, setEditingDraft] = useState<string>('');
+  const [copiedNoteId, setCopiedNoteId] = useState<number | null>(null);
 
   const [bookmarks, setBookmarks] = useState<SavedBookmarkEntry[]>(() => loadAllBookmarks());
   const [bookmarkFilter, setBookmarkFilter] = useState<BookmarkCategoryLabel | 'all'>('all');
@@ -223,9 +238,21 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
             }
             aria-label={t('بحث في المفكرة والعلامات المرجعية', 'Search journal and bookmarks')}
             className={`w-full min-h-[44px] py-3 rounded-xl bg-white dark:bg-[#10161f] border border-[#8A6418]/25 dark:border-slate-700/80 focus:border-[#8A6418] dark:focus:border-[#D9B45A] focus:ring-1 focus:ring-[#D9B45A] text-sm text-[#1B1A17] dark:text-[#F6EFDD] placeholder:text-[#5C5549]/70 dark:placeholder:text-slate-400 outline-none ${
-              isEnglish ? 'pl-10 pr-4' : 'pr-10 pl-4'
+              isEnglish ? 'pl-10 pr-10' : 'pr-10 pl-10'
             }`}
           />
+          {searchTerm && (
+            <button
+              type="button"
+              onClick={() => setSearchTerm('')}
+              aria-label={t('مسح البحث', 'Clear search')}
+              className={`absolute top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 cursor-pointer ${
+                isEnglish ? 'right-1.5' : 'left-1.5'
+              }`}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
 
         {activeTab === 'bookmarks' && bookmarks.length > 0 && (
@@ -315,6 +342,30 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
                       </div>
 
                       <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const header = noteSurahTitle
+                              ? `${noteSurahTitle}${note.ayahNumber ? ` · ${t('آية', 'Ayah')} ${note.ayahNumber}` : ''}`
+                              : `${t('الآية', 'Ayah')} ${note.ayahId}`;
+                            const ok = await copyTextToClipboard(`${header}\n${note.text}`);
+                            if (ok) {
+                              setCopiedNoteId(note.ayahId);
+                              setTimeout(() => {
+                                setCopiedNoteId((prev) => (prev === note.ayahId ? null : prev));
+                              }, 2000);
+                            }
+                          }}
+                          aria-label={t('نسخ الخاطرة', 'Copy note')}
+                          title={t('نسخ الخاطرة', 'Copy note')}
+                          className={`min-w-[34px] min-h-[34px] p-1.5 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                            copiedNoteId === note.ayahId
+                              ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/15'
+                              : 'text-[#5C5549] dark:text-slate-400 hover:text-[#8A6418] dark:hover:text-[#D9B45A] hover:bg-[#EFE6D1] dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          {copiedNoteId === note.ayahId ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                        </button>
                         {onUpdateNote && !isEditing && (
                           <button
                             type="button"
@@ -373,24 +424,60 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
                     )}
                   </div>
 
-                  {(note.surahNumber || note.surahName) && onNavigateToAyah && (
-                    <div className="pt-2.5 border-t border-[#8A6418]/15 dark:border-slate-800/80 flex justify-end">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const resolvedSurah =
-                            note.surahNumber ||
-                            SURAHS_LIST.find((s) => s.name === note.surahName)?.number ||
-                            1;
-                          onNavigateToAyah(resolvedSurah, note.ayahNumber || 1);
-                        }}
-                        className="min-h-[36px] px-2.5 rounded-lg text-xs text-[#1F3A6E] dark:text-[#648CD4] hover:text-[#8A6418] dark:hover:text-[#D9B45A] font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
-                      >
-                        <BookOpen className="w-3.5 h-3.5" />
-                        <span>{t('مراجعة الآية في المصحف', "Open Ayah in Mus'haf")}</span>
-                      </button>
-                    </div>
-                  )}
+                  {(() => {
+                    const resolvedSurah =
+                      note.surahNumber ||
+                      SURAHS_LIST.find((s) => s.name === note.surahName)?.number;
+                    const resolvedAyah = note.ayahNumber || 1;
+                    if (!resolvedSurah || (!onNavigateToAyah && !onPlayAyahAudio)) return null;
+                    const isPlayingThis =
+                      isPlayingAudio &&
+                      activeAudioSurahNumber === resolvedSurah &&
+                      activeAudioAyahNumber === resolvedAyah;
+                    return (
+                      <div className="pt-2.5 border-t border-[#8A6418]/15 dark:border-slate-800/80 flex flex-wrap items-center justify-end gap-2">
+                        {onPlayAyahAudio && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isPlayingThis && onPauseAudio) {
+                                onPauseAudio();
+                              } else {
+                                onPlayAyahAudio(resolvedSurah, resolvedAyah);
+                              }
+                            }}
+                            className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                              isPlayingThis
+                                ? 'bg-[#D9B45A] border-[#8A6418] text-[#1B1A17]'
+                                : 'bg-[#EFE6D1]/70 dark:bg-slate-900 border-[#8A6418]/25 dark:border-slate-700 text-[#1B1A17] dark:text-slate-200 hover:border-[#D9B45A]'
+                            }`}
+                          >
+                            {isPlayingThis ? (
+                              <>
+                                <Pause className="w-3.5 h-3.5 fill-current" />
+                                <span>{t('إيقاف', 'Pause')}</span>
+                              </>
+                            ) : (
+                              <>
+                                <Volume2 className="w-3.5 h-3.5 text-[#8A6418] dark:text-[#D9B45A]" />
+                                <span>{t('استماع للآية', 'Listen')}</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+                        {onNavigateToAyah && (
+                          <button
+                            type="button"
+                            onClick={() => onNavigateToAyah(resolvedSurah, resolvedAyah)}
+                            className="min-h-[36px] px-2.5 rounded-lg text-xs text-[#1F3A6E] dark:text-[#648CD4] hover:text-[#8A6418] dark:hover:text-[#D9B45A] font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                          >
+                            <BookOpen className="w-3.5 h-3.5" />
+                            <span>{t('مراجعة الآية في المصحف', "Open Ayah in Mus'haf")}</span>
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               );
             })}
@@ -487,21 +574,60 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
                   </div>
                 </div>
 
-                {onNavigateToAyah && (
-                  <div className="pt-2.5 border-t border-[#8A6418]/15 dark:border-slate-800/80 flex items-center justify-between text-xs">
-                    <span className="text-[11px] text-[#5C5549] dark:text-slate-500">
-                      {t(`حُفظت في ${b.savedAt.slice(0, 10)}`, `Saved ${b.savedAt.slice(0, 10)}`)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => onNavigateToAyah(b.surahNumber, b.ayahNumber)}
-                      className="min-h-[36px] px-3 rounded-lg bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/40 text-[#F6EFDD] font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
-                    >
-                      <BookOpen className="w-3.5 h-3.5 text-[#D9B45A]" />
-                      <span>{t('متابعة من هذه الآية', 'Resume from Ayah')}</span>
-                    </button>
-                  </div>
-                )}
+                {(onNavigateToAyah || onPlayAyahAudio) && (() => {
+                  const isPlayingThisBookmark =
+                    isPlayingAudio &&
+                    activeAudioSurahNumber === b.surahNumber &&
+                    activeAudioAyahNumber === b.ayahNumber;
+                  return (
+                    <div className="pt-2.5 border-t border-[#8A6418]/15 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="text-[11px] text-[#5C5549] dark:text-slate-500">
+                        {t(`حُفظت في ${b.savedAt.slice(0, 10)}`, `Saved ${b.savedAt.slice(0, 10)}`)}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {onPlayAyahAudio && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isPlayingThisBookmark && onPauseAudio) {
+                                onPauseAudio();
+                              } else {
+                                onPlayAyahAudio(b.surahNumber, b.ayahNumber);
+                              }
+                            }}
+                            className={`min-h-[36px] px-2.5 rounded-lg border font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                              isPlayingThisBookmark
+                                ? 'bg-[#D9B45A] border-[#8A6418] text-[#1B1A17]'
+                                : 'bg-[#EFE6D1]/70 dark:bg-slate-900 border-[#8A6418]/25 dark:border-slate-700 text-[#1B1A17] dark:text-slate-200 hover:border-[#D9B45A]'
+                            }`}
+                          >
+                            {isPlayingThisBookmark ? (
+                              <>
+                                <Pause className="w-3.5 h-3.5 fill-current" />
+                                <span>{t('إيقاف', 'Pause')}</span>
+                              </>
+                            ) : (
+                              <>
+                                <Volume2 className="w-3.5 h-3.5 text-[#8A6418] dark:text-[#D9B45A]" />
+                                <span>{t('استماع', 'Listen')}</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+                        {onNavigateToAyah && (
+                          <button
+                            type="button"
+                            onClick={() => onNavigateToAyah(b.surahNumber, b.ayahNumber)}
+                            className="min-h-[36px] px-3 rounded-lg bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/40 text-[#F6EFDD] font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                          >
+                            <BookOpen className="w-3.5 h-3.5 text-[#D9B45A]" />
+                            <span>{t('متابعة من هذه الآية', 'Resume from Ayah')}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
               );
             })}

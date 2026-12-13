@@ -26,6 +26,7 @@ export interface BayanUserBackup {
   tajweedMastered?: unknown[];
   tajweedQuizStats?: Record<string, unknown> | null;
   readerPrefs?: Record<string, unknown> | null;
+  customDockOrder?: string[];
 }
 
 const JOURNAL_KEY = 'bayan_journal_notes';
@@ -38,6 +39,42 @@ const KHATMA_PLAN_KEY = 'bayan_khatma_plan';
 const TAJWEED_MASTERED_KEY = 'bayan_tajweed_mastered_v1';
 const TAJWEED_QUIZ_KEY = 'bayan_tajweed_quiz_stats_v1';
 export const READER_PREFS_KEY = 'bayan_reader_prefs_v1';
+export const CUSTOM_DOCK_ORDER_KEY = 'bayan_custom_dock_order';
+export const DEFAULT_CUSTOM_DOCK_ORDER = [
+  'mushaf',
+  'audio',
+  'translations',
+  'ruqyah',
+  'tajweed',
+  'khatma',
+  'memorization',
+  'mood',
+  'journal',
+  'analytics',
+  'planner',
+  'kids',
+] as const;
+
+const VALID_DOCK_IDS = new Set<string>(DEFAULT_CUSTOM_DOCK_ORDER);
+
+export function sanitizeCustomDockOrder(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const clean: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    if (!VALID_DOCK_IDS.has(item) || seen.has(item)) continue;
+    seen.add(item);
+    clean.push(item);
+  }
+  if (clean.length === 0) return undefined;
+  for (const fallbackId of DEFAULT_CUSTOM_DOCK_ORDER) {
+    if (!seen.has(fallbackId)) {
+      clean.push(fallbackId);
+    }
+  }
+  return clean;
+}
 
 function isPlainObject(val: unknown): val is Record<string, unknown> {
   return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
@@ -397,13 +434,32 @@ export function sanitizeReaderPrefs(raw: unknown): Record<string, unknown> | und
     out.autoAdvancePage = raw.autoAdvancePage;
   }
   if (typeof raw.autoScrollSpeed === 'number' && Number.isFinite(raw.autoScrollSpeed)) {
-    out.autoScrollSpeed = Math.min(4, Math.max(0.25, Math.round(raw.autoScrollSpeed * 100) / 100));
+    out.autoScrollSpeed = Math.min(5, Math.max(0.4, Math.round(raw.autoScrollSpeed * 100) / 100));
   }
   if (typeof raw.adaptiveScrollPace === 'boolean') {
     out.adaptiveScrollPace = raw.adaptiveScrollPace;
   }
   if (typeof raw.isManualHighlightMode === 'boolean') {
     out.isManualHighlightMode = raw.isManualHighlightMode;
+  }
+  if (
+    raw.riwayah === 'hafs' ||
+    raw.riwayah === 'warsh' ||
+    raw.riwayah === 'qalun' ||
+    raw.riwayah === 'doori' ||
+    raw.riwayah === 'shubah' ||
+    raw.riwayah === 'soosi'
+  ) {
+    out.riwayah = raw.riwayah;
+  }
+  if (
+    raw.mushafFont === 'amiri-quran' ||
+    raw.mushafFont === 'scheherazade' ||
+    raw.mushafFont === 'noto-naskh' ||
+    raw.mushafFont === 'lateef' ||
+    raw.mushafFont === 'harmattan'
+  ) {
+    out.mushafFont = raw.mushafFont;
   }
 
   return Object.keys(out).length > 0 ? out : undefined;
@@ -421,6 +477,7 @@ export function buildUserBackupPayload(overrideNotes?: ValidatedJournalNote[]): 
   const tajweedQuizStats = safeLocalStorage.getJSON<Record<string, unknown> | null>(TAJWEED_QUIZ_KEY, null);
   const readerPrefs = safeLocalStorage.getJSON<Record<string, unknown> | null>(READER_PREFS_KEY, null);
   const bookmarksMeta = safeLocalStorage.getJSON<Record<string, unknown> | null>(BOOKMARKS_META_KEY, null);
+  const customDockOrder = sanitizeCustomDockOrder(safeLocalStorage.getJSON<unknown>(CUSTOM_DOCK_ORDER_KEY, null));
 
   const bookmarks: Record<string, string> = {};
   if (typeof window !== 'undefined' && window.localStorage) {
@@ -451,6 +508,7 @@ export function buildUserBackupPayload(overrideNotes?: ValidatedJournalNote[]): 
     tajweedMastered: Array.isArray(tajweedMastered) ? tajweedMastered : [],
     tajweedQuizStats: isPlainObject(tajweedQuizStats) ? tajweedQuizStats : null,
     readerPrefs: isPlainObject(readerPrefs) ? readerPrefs : null,
+    ...(customDockOrder ? { customDockOrder } : {}),
   };
 }
 
@@ -524,6 +582,7 @@ export function validateAndParseUserBackup(
         tajweedMastered: sanitizeTajweedMastered(parsed.tajweedMastered),
         tajweedQuizStats: sanitizeTajweedQuizStats(parsed.tajweedQuizStats),
         readerPrefs: sanitizeReaderPrefs(parsed.readerPrefs),
+        customDockOrder: sanitizeCustomDockOrder(parsed.customDockOrder),
       },
     };
   } catch {
@@ -560,6 +619,9 @@ export async function restoreUserBackupData(
   }
   if (backup.bookmarksMeta) {
     ok = safeLocalStorage.setJSON(BOOKMARKS_META_KEY, backup.bookmarksMeta) && ok;
+  }
+  if (backup.customDockOrder && backup.customDockOrder.length > 0) {
+    ok = safeLocalStorage.setJSON(CUSTOM_DOCK_ORDER_KEY, backup.customDockOrder) && ok;
   }
 
   let bookmarksCount = 0;

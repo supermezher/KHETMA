@@ -1,5 +1,20 @@
 import React, { useState, useEffect } from 'react';
-import { X, BookOpen, Sparkles, Compass, Lightbulb, PenLine, Check, Share2, Volume2, Loader2 } from 'lucide-react';
+import {
+  X,
+  BookOpen,
+  Sparkles,
+  Compass,
+  Lightbulb,
+  PenLine,
+  Check,
+  Share2,
+  Volume2,
+  Pause,
+  Loader2,
+  Copy,
+  ChevronRight,
+  ChevronLeft,
+} from 'lucide-react';
 import {
   Ayah,
   TAFSIR_EDITIONS,
@@ -9,6 +24,7 @@ import {
 } from '../data/quranService';
 import { SURAHS_LIST, getSurahFullTitle } from '../data/quranMetadata';
 import { formatLocalizedDigits, useLanguage } from '../utils/i18n';
+import { copyTextToClipboard, formatAyahClipboardText } from '../utils/phase2Helpers';
 
 export interface JournalNotePayload {
   ayahId: number;
@@ -29,6 +45,11 @@ interface TadabburModalProps {
   onSaveJournalNote: (payload: JournalNotePayload) => void;
   savedNote?: string;
   onPlayAyah?: (ayahNumber: number) => void;
+  isAudioPlaying?: boolean;
+  onPauseAudio?: () => void;
+  onStepAyah?: (delta: -1 | 1) => void;
+  canStepPrev?: boolean;
+  canStepNext?: boolean;
   onOpenShareModal?: (ayah: Ayah) => void;
 }
 
@@ -41,12 +62,18 @@ export const TadabburModal: React.FC<TadabburModalProps> = ({
   onSaveJournalNote,
   savedNote = '',
   onPlayAyah,
+  isAudioPlaying = false,
+  onPauseAudio,
+  onStepAyah,
+  canStepPrev = false,
+  canStepNext = false,
   onOpenShareModal,
 }) => {
   const { lang, isEnglish, t } = useLanguage();
   const [activeTab, setActiveTab] = useState<'tafsir' | 'tadabbur' | 'irab' | 'journal'>('tadabbur');
   const [journalInput, setJournalInput] = useState(savedNote);
   const [isSavedAlert, setIsSavedAlert] = useState(false);
+  const [isCopiedAyah, setIsCopiedAyah] = useState(false);
 
   // Multi-tafsir edition state
   const [selectedEdition, setSelectedEdition] = useState<string>('ar.muyassar');
@@ -160,14 +187,51 @@ export const TadabburModal: React.FC<TadabburModalProps> = ({
             {onPlayAyah && (
               <button
                 type="button"
-                onClick={() => onPlayAyah(ayah.numberInSurah)}
-                aria-label={t('استماع للآية', 'Listen to Ayah')}
-                title={t('استماع للآية', 'Listen to Ayah')}
-                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-[#5E584E] dark:text-slate-300 hover:text-[#1F3A6E] dark:hover:text-[#D9B45A] hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                onClick={() => {
+                  if (isAudioPlaying && onPauseAudio) {
+                    onPauseAudio();
+                  } else {
+                    onPlayAyah(ayah.numberInSurah);
+                  }
+                }}
+                aria-label={isAudioPlaying ? t('إيقاف التلاوة', 'Pause recitation') : t('استماع للآية', 'Listen to Ayah')}
+                title={isAudioPlaying ? t('إيقاف التلاوة', 'Pause recitation') : t('استماع للآية', 'Listen to Ayah')}
+                className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
+                  isAudioPlaying
+                    ? 'bg-[#D9B45A] text-[#1B1A17]'
+                    : 'text-[#5E584E] dark:text-slate-300 hover:text-[#1F3A6E] dark:hover:text-[#D9B45A] hover:bg-[#EFE6D1] dark:hover:bg-slate-800'
+                }`}
               >
-                <Volume2 className="w-5 h-5" />
+                {isAudioPlaying ? <Pause className="w-5 h-5 fill-current" /> : <Volume2 className="w-5 h-5" />}
               </button>
             )}
+            <button
+              type="button"
+              onClick={async () => {
+                const textToCopy = formatAyahClipboardText({
+                  ayahText: ayah.text,
+                  surahTitle: displaySurahTitle,
+                  ayahNumber: ayah.numberInSurah,
+                  tafsirText: activeTab === 'tafsir' ? (editionTafsirText || ayah.tafsir) : undefined,
+                  tafsirTitle: activeTab === 'tafsir' ? getTafsirEditionName(activeEditionMeta, lang) : undefined,
+                  isEnglish,
+                });
+                const ok = await copyTextToClipboard(textToCopy);
+                if (ok) {
+                  setIsCopiedAyah(true);
+                  setTimeout(() => setIsCopiedAyah(false), 2000);
+                }
+              }}
+              aria-label={t('نسخ الآية', 'Copy Ayah')}
+              title={activeTab === 'tafsir' ? t('نسخ الآية والتفسير', 'Copy Ayah & Tafsir') : t('نسخ الآية', 'Copy Ayah')}
+              className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
+                isCopiedAyah
+                  ? 'bg-emerald-600/15 text-emerald-700 dark:text-emerald-300'
+                  : 'text-[#5E584E] dark:text-slate-300 hover:text-[#1F3A6E] dark:hover:text-[#D9B45A] hover:bg-[#EFE6D1] dark:hover:bg-slate-800'
+              }`}
+            >
+              {isCopiedAyah ? <Check className="w-5 h-5" /> : <Copy className="w-5 h-5" />}
+            </button>
             {onOpenShareModal && (
               <button
                 type="button"
@@ -191,16 +255,46 @@ export const TadabburModal: React.FC<TadabburModalProps> = ({
         </div>
 
         {/* Highlighted Ayah Banner */}
-        <div className="p-4 sm:p-5 bg-[#F6EFDD] dark:bg-[#0b1018] border-b border-[#E3D9C3] dark:border-slate-800 text-center">
+        <div className="p-4 sm:p-5 bg-[#F6EFDD] dark:bg-[#0b1018] border-b border-[#E3D9C3] dark:border-slate-800 text-center space-y-2.5">
           <p dir="rtl" lang="ar" className="font-quran text-xl sm:text-2xl text-[#1B1A17] dark:text-[#F6EFDD] leading-loose">
             ﴿ {ayah.text} ﴾
           </p>
-          <div className="mt-2 text-xs text-[#5E584E] dark:text-slate-400 flex justify-center gap-3 tabular-nums">
-            <span>{t('الجزء', 'Juz')} {formatLocalizedDigits(ayah.juz, lang)}</span>
-            <span aria-hidden="true">·</span>
-            <span>{t('الصفحة', 'Page')} {formatLocalizedDigits(ayah.page, lang)}</span>
-            <span aria-hidden="true">·</span>
-            <span>{t('الحزب', 'Hizb')} {formatLocalizedDigits(Math.ceil(ayah.hizbQuarter / 4), lang)}</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#5E584E] dark:text-slate-400">
+            {onStepAyah ? (
+              <button
+                type="button"
+                disabled={!canStepPrev}
+                onClick={() => onStepAyah(-1)}
+                className="min-h-[36px] px-3 py-1 rounded-xl bg-[#EFE6D1] dark:bg-slate-900 border border-[#D4C7AE] dark:border-slate-800 text-[#1B1A17] dark:text-slate-200 hover:border-[#8A6418] dark:hover:border-[#D9B45A] disabled:opacity-35 disabled:cursor-not-allowed font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                {isEnglish ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                <span>{t('الآية السابقة', 'Prev Ayah')}</span>
+              </button>
+            ) : (
+              <span />
+            )}
+
+            <div className="flex items-center justify-center gap-3 tabular-nums">
+              <span>{t('الجزء', 'Juz')} {formatLocalizedDigits(ayah.juz, lang)}</span>
+              <span aria-hidden="true">·</span>
+              <span>{t('الصفحة', 'Page')} {formatLocalizedDigits(ayah.page, lang)}</span>
+              <span aria-hidden="true">·</span>
+              <span>{t('الحزب', 'Hizb')} {formatLocalizedDigits(Math.ceil(ayah.hizbQuarter / 4), lang)}</span>
+            </div>
+
+            {onStepAyah ? (
+              <button
+                type="button"
+                disabled={!canStepNext}
+                onClick={() => onStepAyah(1)}
+                className="min-h-[36px] px-3 py-1 rounded-xl bg-[#EFE6D1] dark:bg-slate-900 border border-[#D4C7AE] dark:border-slate-800 text-[#1B1A17] dark:text-slate-200 hover:border-[#8A6418] dark:hover:border-[#D9B45A] disabled:opacity-35 disabled:cursor-not-allowed font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <span>{t('الآية التالية', 'Next Ayah')}</span>
+                {isEnglish ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
+              </button>
+            ) : (
+              <span />
+            )}
           </div>
         </div>
 

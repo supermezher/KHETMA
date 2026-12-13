@@ -11,7 +11,7 @@ import {
   HeatmapDay
 } from '../data/faithAnalyticsService';
 import { downloadFullQuranOffline, getOfflineCachedSurahsCount } from '../data/quranService';
-import { RECITERS_LIST, getReciterDisplayName } from '../data/reciters';
+import { RECITERS_LIST, getReciterDisplayName, getRecitersByRiwayah } from '../data/reciters';
 import {
   AUDIO_PACK_PRESETS,
   AudioPackPreset,
@@ -1059,11 +1059,20 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
               onChange={(e) => setAudioReciterId(e.target.value)}
               className="flex-1 min-w-[180px] min-h-[38px] px-3 py-1.5 rounded-xl bg-[#EFE6D1] dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-700 text-xs font-semibold text-[#1B1A17] dark:text-[#F6EFDD] outline-none"
             >
-              {RECITERS_LIST.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {getReciterDisplayName(r, lang)}
-                </option>
-              ))}
+              <optgroup label={t('برواية حفص عن عاصم', 'Hafs an Asim')}>
+                {getRecitersByRiwayah('hafs').map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {getReciterDisplayName(r, lang)}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label={t('برواية ورش عن نافع', 'Warsh an Nafi')}>
+                {getRecitersByRiwayah('warsh').map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {getReciterDisplayName(r, lang)}
+                  </option>
+                ))}
+              </optgroup>
             </select>
             {audioInventory.totalFiles > 0 && !isCachingAudioPack && (
               <button

@@ -10,7 +10,8 @@ import {
   WordSegment
 } from '../data/quranService';
 import { recordPageProgress } from '../data/faithAnalyticsService';
-import { renderTajweedText, getSpokenWordRawIndices } from '../utils/tajweedParser';
+import { getSpokenWordRawIndices } from '../utils/tajweedParser';
+import { AyahSpan } from './reader/AyahSpan';
 import { resolveActiveWordIndex } from '../utils/kidsHifzStore';
 import { safeLocalStorage } from '../utils/safeStorage';
 import {
@@ -21,12 +22,22 @@ import {
   ChevronRight, ChevronLeft, RefreshCw, AlertCircle, Check, Share2, PenLine,
   Award, ChevronsDown, Sun, Moon, ShieldCheck, Calendar,
   Heart, Sprout, Compass, AlignJustify, LayoutGrid, Plus, Minus, Globe, Languages,
-  Highlighter
+  Highlighter, Type, Copy
 } from 'lucide-react';
+import { copyTextToClipboard, formatAyahClipboardText, orderMushafDialItems } from '../utils/phase2Helpers';
 import { APP_THEME_EVENT, AppTheme, LastReadingPosition, loadAppTheme, saveAppTheme } from '../utils/appTheme';
 import { Reciter, getReciterDisplayName } from '../data/reciters';
+import {
+  RIWAYAT_LIST,
+  MUSHAF_FONTS_LIST,
+  RiwayahId,
+  MushafFontId,
+  getRiwayahMeta,
+  applyMushafFontCss,
+  loadSavedRiwayah,
+  loadSavedMushafFont,
+} from '../data/quranEditions';
 import { SURAHS_LIST, getRevelationTypeLabel, getSurahDisplayName } from '../data/quranMetadata';
-import { toArabicIndic } from './khatma/KhatmaRing';
 import { READER_PREFS_KEY } from '../utils/userBackup';
 import {
   AppLanguage,
@@ -96,6 +107,8 @@ interface StoredReaderPrefs {
   autoScrollSpeed?: number;
   adaptiveScrollPace?: boolean;
   isManualHighlightMode?: boolean;
+  riwayah?: RiwayahId;
+  mushafFont?: MushafFontId;
 }
 
 function getDefaultTheme(): ReaderTheme {
@@ -206,223 +219,13 @@ interface QuranReaderProps {
   onOpenAudioSheet?: () => void;
   isAudioSheetOpen?: boolean;
   savedResumePos?: LastReadingPosition | null;
+  customDockOrder?: string[];
   onCustomizeDock?: () => void;
+  activeRiwayah?: RiwayahId;
+  onChangeRiwayah?: (next: RiwayahId) => void;
+  mushafFont?: MushafFontId;
+  onChangeMushafFont?: (next: MushafFontId) => void;
 }
-
-interface AyahSpanProps {
-  ayah: Ayah;
-  surahNumber: number;
-  surahName: string;
-  lang: AppLanguage;
-  isActive: boolean;
-  isManualSelected?: boolean;
-  isManualHighlightMode?: boolean;
-  isBookmarked: boolean;
-  isPlayingAudio?: boolean;
-  isLightPaper: boolean;
-  fontSize: number;
-  lineHeightPx: number;
-  isTajweedActive: boolean;
-  activeWordIndex?: number;
-  onManualSelectAyah?: (ayah: Ayah, surahNumber: number, surahName: string) => void;
-  onTriggerAyahMenu: (ayah: Ayah, surahNumber: number, surahName: string) => void;
-  onToggleBookmark: (ayahNumber: number, targetSurahNumber?: number) => void;
-  setRef: (el: HTMLSpanElement | null) => void;
-}
-
-const isAyahButtonTarget = (target: EventTarget | null): boolean => {
-  if (!target || typeof (target as Element).closest !== 'function') return false;
-  return Boolean((target as Element).closest('button, a, input, select, textarea, label, [role="button"]'));
-};
-
-const AyahSpan = React.memo<AyahSpanProps>(({
-  ayah,
-  surahNumber,
-  surahName,
-  lang,
-  isActive,
-  isManualSelected = false,
-  isManualHighlightMode = false,
-  isBookmarked,
-  isPlayingAudio,
-  isLightPaper,
-  fontSize,
-  lineHeightPx,
-  isTajweedActive,
-  activeWordIndex,
-  onManualSelectAyah,
-  onTriggerAyahMenu,
-  onToggleBookmark,
-  setRef
-}) => {
-  const cleanText = sanitizeAyahText(ayah.text, surahNumber, ayah.numberInSurah);
-  const cleanTajweed = ayah.tajweedText ? sanitizeAyahText(ayah.tajweedText, surahNumber, ayah.numberInSurah) : undefined;
-  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pressOriginRef = useRef<{ x: number; y: number; time: number } | null>(null);
-  const didLongPressRef = useRef<boolean>(false);
-
-  const clearLongPress = () => {
-    if (longPressTimerRef.current) {
-      clearTimeout(longPressTimerRef.current);
-      longPressTimerRef.current = null;
-    }
-    pressOriginRef.current = null;
-  };
-
-  useEffect(() => () => clearLongPress(), []);
-
-  const openMenu = () => {
-    const cleaned = { ...ayah, text: cleanText };
-    onTriggerAyahMenu(cleaned, surahNumber, surahName);
-  };
-
-  const highlightClass = isManualSelected
-    ? 'bg-[#D9B45A]/24 ring-1 ring-[#8A6418]/50 dark:bg-[#D9B45A]/20 dark:ring-[#D9B45A]/60 shadow-[0_0_0_2px_rgba(217,180,90,0.12)]'
-    : isActive
-    ? isLightPaper
-      ? 'bg-[#1F3A6E]/10'
-      : 'bg-[#2E5499]/22'
-    : '';
-
-  return (
-    <span
-      ref={setRef}
-      data-no-tap-toggle={isManualHighlightMode ? 'true' : undefined}
-      onPointerDown={(e) => {
-        if (!e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
-        if (isAyahButtonTarget(e.target)) return;
-        didLongPressRef.current = false;
-        pressOriginRef.current = { x: e.clientX, y: e.clientY, time: performance.now() };
-        if (longPressTimerRef.current) {
-          clearTimeout(longPressTimerRef.current);
-          longPressTimerRef.current = null;
-        }
-        longPressTimerRef.current = setTimeout(() => {
-          longPressTimerRef.current = null;
-          didLongPressRef.current = true;
-          const sel = typeof window !== 'undefined' ? window.getSelection()?.toString().trim() : '';
-          if (!sel) {
-            openMenu();
-          }
-        }, 430);
-      }}
-      onPointerMove={(e) => {
-        if (!pressOriginRef.current) return;
-        const dist = Math.hypot(e.clientX - pressOriginRef.current.x, e.clientY - pressOriginRef.current.y);
-        if (dist > 8) {
-          clearLongPress();
-        }
-      }}
-      onPointerUp={(e) => {
-        const origin = pressOriginRef.current;
-        const wasLongPress = didLongPressRef.current;
-        clearLongPress();
-        if (!isManualHighlightMode || !origin || wasLongPress || isAyahButtonTarget(e.target)) return;
-        const dist = Math.hypot(e.clientX - origin.x, e.clientY - origin.y);
-        const elapsed = performance.now() - origin.time;
-        const sel = typeof window !== 'undefined' ? window.getSelection()?.toString().trim() : '';
-        if (dist < 8 && elapsed <= 360 && !sel) {
-          const cleaned = { ...ayah, text: cleanText };
-          onManualSelectAyah?.(cleaned, surahNumber, surahName);
-        }
-      }}
-      onPointerCancel={clearLongPress}
-      onDoubleClick={(e) => {
-        if (isAyahButtonTarget(e.target)) return;
-        e.stopPropagation();
-        openMenu();
-      }}
-      onContextMenu={(e) => {
-        const sel = typeof window !== 'undefined' ? window.getSelection()?.toString().trim() : '';
-        if (sel) return;
-        e.preventDefault();
-        e.stopPropagation();
-        openMenu();
-      }}
-      className={`relative inline transition-colors duration-200 rounded px-0.5 group/ayah ${
-        isManualHighlightMode ? 'cursor-pointer hover:bg-[#D9B45A]/12' : ''
-      } ${highlightClass}`}
-      style={{ fontSize: `${fontSize}px`, lineHeight: `${lineHeightPx}px` }}
-    >
-      {renderTajweedText(
-        cleanText,
-        isTajweedActive,
-        undefined,
-        activeWordIndex,
-        cleanTajweed
-      )}
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          openMenu();
-        }}
-        className="ayah-end-symbol mx-1 inline-flex items-center justify-center cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] rounded"
-        title={
-          lang === 'en'
-            ? `Ayah ${ayah.numberInSurah} - Tap for Tafsir & options`
-            : `الآية ${toArabicIndic(ayah.numberInSurah)} - انقر للخيارات والتفسير`
-        }
-        aria-label={
-          lang === 'en'
-            ? `Ayah ${ayah.numberInSurah}, tap for options and Tafsir`
-            : `الآية ${ayah.numberInSurah}، اضغط لخيارات الآية والتفسير`
-        }
-      >
-        <span
-          className={`font-bold transition-transform text-[0.76em] tracking-tight ${
-            isManualSelected
-              ? isLightPaper
-                ? 'text-[#6F4E0E] scale-110'
-                : 'text-[#F6D37A] scale-110 drop-shadow-sm'
-              : isActive && isPlayingAudio
-              ? isLightPaper
-                ? 'text-[#1F3A6E] scale-110'
-                : 'text-[#D9B45A] scale-110 drop-shadow-sm'
-              : isLightPaper
-              ? 'text-[#8A6418] group-hover:scale-110'
-              : 'text-[#D9B45A] group-hover:scale-110'
-          }`}
-        >
-          ﴿{toArabicIndic(ayah.numberInSurah)}﴾
-        </span>
-      </button>
-      {isBookmarked && (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggleBookmark(ayah.numberInSurah, surahNumber);
-          }}
-          aria-label={lang === 'en' ? 'Remove bookmark' : 'إزالة علامة الوقف'}
-          title={lang === 'en' ? 'Saved bookmark · Tap to remove' : 'علامة وقف محفوظة · انقر للإزالة'}
-          className={`inline-flex items-center justify-center align-middle mx-0.5 p-1 rounded cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
-            isLightPaper ? 'text-[#8A6418]' : 'text-[#D9B45A]'
-          }`}
-        >
-          <Bookmark className="w-3.5 h-3.5 fill-current" />
-        </button>
-      )}
-    </span>
-  );
-}, (prev, next) =>
-  prev.ayah.numberInSurah === next.ayah.numberInSurah &&
-  prev.ayah.text === next.ayah.text &&
-  prev.ayah.tajweedText === next.ayah.tajweedText &&
-  prev.surahNumber === next.surahNumber &&
-  prev.surahName === next.surahName &&
-  prev.lang === next.lang &&
-  prev.isActive === next.isActive &&
-  prev.isManualSelected === next.isManualSelected &&
-  prev.isManualHighlightMode === next.isManualHighlightMode &&
-  prev.isBookmarked === next.isBookmarked &&
-  prev.isPlayingAudio === next.isPlayingAudio &&
-  prev.isLightPaper === next.isLightPaper &&
-  prev.fontSize === next.fontSize &&
-  prev.lineHeightPx === next.lineHeightPx &&
-  prev.isTajweedActive === next.isTajweedActive &&
-  prev.activeWordIndex === next.activeWordIndex
-);
 
 export const QuranReader: React.FC<QuranReaderProps> = ({
   surahData,
@@ -458,7 +261,12 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
   onOpenAudioSheet,
   isAudioSheetOpen = false,
   savedResumePos,
+  customDockOrder,
   onCustomizeDock,
+  activeRiwayah,
+  onChangeRiwayah,
+  mushafFont,
+  onChangeMushafFont,
 }) => {
   const { lang, dir, toggleLang, t } = useLanguage();
   const resolveSurahTitle = useCallback(
@@ -505,6 +313,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
     surahNumber: number;
     surahName: string;
   } | null>(null);
+  const [copiedQuickAyahKey, setCopiedQuickAyahKey] = useState<string | null>(null);
   const [isManualHighlightMode, setIsManualHighlightMode] = useState<boolean>(() =>
     getDefaultManualHighlightMode()
   );
@@ -542,6 +351,34 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
     }
   }, [isAudioSheetOpen]);
 
+  const [localRiwayah, setLocalRiwayah] = useState<RiwayahId>(() => loadSavedRiwayah());
+  const [localMushafFont, setLocalMushafFont] = useState<MushafFontId>(() => loadSavedMushafFont());
+  const effectiveRiwayah: RiwayahId = activeRiwayah ?? localRiwayah;
+  const effectiveMushafFont: MushafFontId = mushafFont ?? localMushafFont;
+  const effectiveRiwayahMeta = getRiwayahMeta(effectiveRiwayah);
+  const effectiveTajweedActive = isTajweedActive && effectiveRiwayah === 'hafs';
+
+  const handleSelectRiwayah = useCallback(
+    (next: RiwayahId) => {
+      setLocalRiwayah(next);
+      onChangeRiwayah?.(next);
+    },
+    [onChangeRiwayah]
+  );
+
+  const handleSelectMushafFont = useCallback(
+    (next: MushafFontId) => {
+      setLocalMushafFont(next);
+      applyMushafFontCss(next);
+      onChangeMushafFont?.(next);
+    },
+    [onChangeMushafFont]
+  );
+
+  useEffect(() => {
+    applyMushafFontCss(effectiveMushafFont);
+  }, [effectiveMushafFont]);
+
   // Sync reader preferences when restored from backup
   useEffect(() => {
     if (prefsReloadNonce > 0) {
@@ -550,6 +387,10 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
       setReaderMode(getDefaultReaderMode());
       setIsRuledLines(getDefaultRuledLines());
       setAutoAdvancePage(getDefaultAutoAdvancePage());
+      setLocalRiwayah(loadSavedRiwayah());
+      const restoredFont = loadSavedMushafFont();
+      setLocalMushafFont(restoredFont);
+      applyMushafFontCss(restoredFont);
     }
   }, [prefsReloadNonce]);
 
@@ -569,7 +410,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
     saveAppTheme(nextAppTheme);
   }, []);
 
-  // Persist fontSize, theme, readerMode, ruled lines, and autoAdvancePage cleanly
+  // Persist fontSize, theme, readerMode, ruled lines, autoAdvancePage, riwayah, and mushafFont cleanly
   useEffect(() => {
     const prev = safeLocalStorage.getJSON<StoredReaderPrefs>(READER_PREFS_KEY, {});
     safeLocalStorage.setJSON(READER_PREFS_KEY, {
@@ -579,8 +420,10 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
       readerMode,
       isRuledLines,
       autoAdvancePage,
+      riwayah: effectiveRiwayah,
+      mushafFont: effectiveMushafFont,
     });
-  }, [theme, fontSize, readerMode, isRuledLines, autoAdvancePage]);
+  }, [theme, fontSize, readerMode, isRuledLines, autoAdvancePage, effectiveRiwayah, effectiveMushafFont]);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const ayahRefs = useRef<Record<string, HTMLElement | null>>({});
@@ -698,10 +541,11 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
     const sessionId = streamSessionIdRef.current;
     inFlightPreloadRef.current.clear();
     setFailedPreloadPage(null);
+    setPageStream([]);
     setIsLoadingPage(true);
     setPageError(null);
 
-    getMushafPageData(pageStreamAnchor)
+    getMushafPageData(pageStreamAnchor, effectiveRiwayah)
       .then((data) => {
         if (!isCancelled && streamSessionIdRef.current === sessionId) {
           setPageStream([data]);
@@ -745,7 +589,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
     return () => {
       isCancelled = true;
     };
-  }, [readerMode, pageStreamAnchor, pageJumpNonce, pageReloadTrigger]);
+  }, [readerMode, pageStreamAnchor, pageJumpNonce, pageReloadTrigger, effectiveRiwayah]);
 
   // Silently preload and append the next Mushaf page below current page for seamless connected flow
   useEffect(() => {
@@ -789,7 +633,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
     setIsPreloadingNextPage(true);
     setFailedPreloadPage(null);
 
-    getMushafPageData(nextTargetPage)
+    getMushafPageData(nextTargetPage, effectiveRiwayah)
       .then((nextData) => {
         inFlightPreloadRef.current.delete(nextTargetPage);
         if (streamSessionIdRef.current !== sessionId) return;
@@ -802,7 +646,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
         setFailedPreloadPage(nextTargetPage);
         setIsPreloadingNextPage(inFlightPreloadRef.current.size > 0);
       });
-  }, [readerMode, autoAdvancePage, mushafPageNumber, pageStream, isLoadingPage, preloadRetryNonce]);
+  }, [readerMode, autoAdvancePage, mushafPageNumber, pageStream, isLoadingPage, preloadRetryNonce, effectiveRiwayah]);
 
   // Trim distant older pages from top of continuous stream without accumulating unbounded DOM
   useEffect(() => {
@@ -834,9 +678,11 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
     }
   }, [pageStream]);
 
-  // Fetch Quran.com word-timing segments
+  // Fetch Quran.com word-timing segments (valid only when both visual text and reciter follow Hafs)
   useEffect(() => {
-    const recId = selectedReciter?.quranComRecitationId;
+    const canUseSegments =
+      effectiveRiwayah === 'hafs' && (selectedReciter?.riwayahId ?? 'hafs') === 'hafs';
+    const recId = canUseSegments ? selectedReciter?.quranComRecitationId : undefined;
     if (!recId) return;
 
     const targetSurahs = new Set<number>([surahData.meta.number]);
@@ -868,7 +714,14 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [selectedReciter?.quranComRecitationId, surahData.meta.number, readerMode, pageStream]);
+  }, [
+    selectedReciter?.quranComRecitationId,
+    selectedReciter?.riwayahId,
+    effectiveRiwayah,
+    surahData.meta.number,
+    readerMode,
+    pageStream,
+  ]);
 
   // Unified Auto-Scroll Engine
   const [isAutoScrolling, setIsAutoScrolling] = useState<boolean>(false);
@@ -1836,12 +1689,14 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
     if (words.length === 0) return undefined;
 
     const spokenIndices = getSpokenWordRawIndices(words);
-    const recId = selectedReciter?.quranComRecitationId;
+    const canUseSegments =
+      effectiveRiwayah === 'hafs' && (selectedReciter?.riwayahId ?? 'hafs') === 'hafs';
+    const recId = canUseSegments ? selectedReciter?.quranComRecitationId : undefined;
     const segs = recId ? segmentsBySurahKey[`${recId}:${targetSurahNum}`]?.[ayah.numberInSurah] : undefined;
 
     const wordWeights = !segs
       ? spokenIndices.map((idx) =>
-          Math.max(1, words[idx].replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u200C]/g, '').length)
+          Math.max(1, words[idx].replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u08D3-\u08FF\u200C-\u200F]/g, '').length)
         )
       : undefined;
 
@@ -2212,6 +2067,17 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
             onNavigateView('ruqyah');
           },
         },
+        {
+          id: 'mood',
+          label: t('حياتي', 'Mood'),
+          title: t('القرآن حياتي — آيات لقلبك', 'Quran & Mood Explorer'),
+          isActive: false,
+          icon: <Heart className={`w-4 h-4 ${isLightPaper ? 'text-[#1F3A6E]' : 'text-[#D9B45A]'}`} />,
+          onClick: () => {
+            setActiveDockSheet('none');
+            onNavigateView('mood');
+          },
+        },
         // Wave 3: Journaling & Settings
         {
           id: 'journal',
@@ -2240,7 +2106,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
       onClick: () => setActiveDockSheet((s) => (s === 'more' ? 'none' : 'more')),
     });
 
-    return items;
+    return orderMushafDialItems(items, customDockOrder);
   }, [
     lang,
     t,
@@ -2259,6 +2125,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
     onNavigateView,
     onOpenTadabburModal,
     onOpenTajweedLegend,
+    customDockOrder,
   ]);
 
   return (
@@ -2316,6 +2183,20 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                       )
                     : t('مخطط الورد', 'Daily Wird')}
                 </span>
+              </button>
+            )}
+            {effectiveRiwayah !== 'hafs' && (
+              <button
+                type="button"
+                onClick={() => setActiveDockSheet('more')}
+                className={`min-h-[30px] px-2 rounded-lg font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                  isLightPaper
+                    ? 'bg-[#EFE6D1] border-[#8A6418]/35 text-[#8A6418]'
+                    : 'bg-[#172235] border-[#D9B45A]/35 text-[#D9B45A]'
+                }`}
+                title={t('تغيير الرواية القرآنية أو الخط', 'Switch Quran narration or font')}
+              >
+                <span>{lang === 'ar' ? effectiveRiwayahMeta.shortAr : effectiveRiwayahMeta.shortEn}</span>
               </button>
             )}
           </div>
@@ -2453,6 +2334,21 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
             >
               <span className="truncate">{getJuzLabel(headerJuzNumber, lang)}</span>
             </button>
+
+            {effectiveRiwayah !== 'hafs' && (
+              <button
+                type="button"
+                onClick={() => setActiveDockSheet('more')}
+                className={`hidden lg:inline-flex min-h-[34px] px-2.5 py-1 rounded-xl border text-xs font-bold items-center gap-1 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                  isLightPaper
+                    ? 'bg-[#EFE6D1]/80 hover:bg-[#EFE6D1] border-[#8A6418]/35 text-[#8A6418]'
+                    : 'bg-[#172235]/80 hover:bg-[#1F3A6E]/55 border-[#D9B45A]/35 text-[#D9B45A]'
+                }`}
+                title={t('تغيير الرواية القرآنية أو الخط', 'Switch Quran narration or font')}
+              >
+                <span>{lang === 'ar' ? effectiveRiwayahMeta.shortAr : effectiveRiwayahMeta.shortEn}</span>
+              </button>
+            )}
 
             {onToggleFullScreen && (
               <button
@@ -2674,7 +2570,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                                     isLightPaper={isLightPaper}
                                     fontSize={fontSize}
                                     lineHeightPx={lineHeightPx}
-                                    isTajweedActive={isTajweedActive}
+                                    isTajweedActive={effectiveTajweedActive}
                                     activeWordIndex={computeActiveWordIndex(ayah, group.surahNumber)}
                                     onManualSelectAyah={handleManualSelectAyah}
                                     onTriggerAyahMenu={handleTriggerAyahMenu}
@@ -2857,7 +2753,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                         isLightPaper={isLightPaper}
                         fontSize={fontSize}
                         lineHeightPx={lineHeightPx}
-                        isTajweedActive={isTajweedActive}
+                        isTajweedActive={effectiveTajweedActive}
                         activeWordIndex={computeActiveWordIndex(ayah, surahData.meta.number)}
                         onManualSelectAyah={handleManualSelectAyah}
                         onTriggerAyahMenu={handleTriggerAyahMenu}
@@ -2899,7 +2795,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                           isLightPaper={isLightPaper}
                           fontSize={fontSize}
                           lineHeightPx={lineHeightPx}
-                          isTajweedActive={isTajweedActive}
+                          isTajweedActive={effectiveTajweedActive}
                           activeWordIndex={computeActiveWordIndex(ayah, surahData.meta.number)}
                           onManualSelectAyah={handleManualSelectAyah}
                           onTriggerAyahMenu={handleTriggerAyahMenu}
@@ -2954,7 +2850,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                 className="flex items-center gap-1.5 min-w-0 cursor-pointer hover:opacity-80"
                 title={t('التمرير إلى الآية المظلّلة', 'Scroll to highlighted Ayah')}
               >
-                <span className="w-2 h-2 rounded-full bg-[#D9B45A] shrink-0" />
+                <Highlighter className="w-3.5 h-3.5 text-[#D9B45A] shrink-0" />
                 <span className="truncate font-bold">
                   {t(
                     `محددة: ${manualHighlight.surahName} · ${formatLocalizedDigits(manualHighlight.ayah.numberInSurah, lang)}`,
@@ -3324,7 +3220,6 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
             setIsUserInteracting(false);
             setIsAutoScrollPaused(false);
             setIsPausedAtAyah(false);
-            setAutoScrollSpeed(0.5);
             setIsAutoScrolling(true);
             if (!isSmartScrollActive) {
               onToggleSmartScroll?.();
@@ -4061,12 +3956,26 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                   <button
                     type="button"
                     onClick={onToggleTajweed}
-                    className={`min-h-[40px] px-3 rounded-xl border font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
-                      isTajweedActive ? 'bg-[#1F3A6E] text-[#F6EFDD] border-[#D9B45A]/50' : 'border-current/15'
+                    disabled={effectiveRiwayah !== 'hafs'}
+                    title={
+                      effectiveRiwayah !== 'hafs'
+                        ? t('ألوان التجويد مخصصة لمصحف حفص العثماني', 'Tajweed colors apply to Hafs Uthmani text')
+                        : undefined
+                    }
+                    className={`min-h-[44px] px-3 rounded-xl border font-bold flex items-center justify-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                      effectiveRiwayah !== 'hafs'
+                        ? 'opacity-45 border-current/15 cursor-not-allowed'
+                        : isTajweedActive
+                        ? 'bg-[#1F3A6E] text-[#F6EFDD] border-[#D9B45A]/50 cursor-pointer'
+                        : 'border-current/15 hover:bg-current/5 cursor-pointer'
                     }`}
                   >
                     <Sparkles className="w-3.5 h-3.5" />
-                    <span>{t('ألوان التجويد', 'Tajweed Colors')}</span>
+                    <span>
+                      {effectiveRiwayah !== 'hafs'
+                        ? t('التجويد (حفص)', 'Tajweed (Hafs)')
+                        : t('ألوان التجويد', 'Tajweed Colors')}
+                    </span>
                   </button>
 
                   <button
@@ -4075,7 +3984,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                       setActiveDockSheet('none');
                       onOpenTajweedLegend();
                     }}
-                    className="min-h-[40px] px-3 rounded-xl border border-current/15 hover:bg-current/5 font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="min-h-[44px] px-3 rounded-xl border border-current/15 hover:bg-current/5 font-semibold flex items-center justify-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     <HelpCircle className="w-3.5 h-3.5" />
                     <span>{t('دليل التجويد', 'Tajweed Key')}</span>
@@ -4085,7 +3994,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                     <button
                       type="button"
                       onClick={() => setIsDualPage((d) => !d)}
-                      className={`hidden md:flex min-h-[40px] px-3 rounded-xl border font-semibold items-center justify-center gap-1.5 cursor-pointer ${
+                      className={`hidden md:flex min-h-[44px] px-3 rounded-xl border font-semibold items-center justify-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                         isDualPage ? 'bg-[#1F3A6E] text-[#F6EFDD] border-[#D9B45A]/50' : 'border-current/15'
                       }`}
                     >
@@ -4097,7 +4006,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                       <button
                         type="button"
                         onClick={onToggleAppTheme}
-                        className="min-h-[40px] px-3 rounded-xl border border-current/15 hover:bg-current/5 font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                        className="min-h-[44px] px-3 rounded-xl border border-current/15 hover:bg-current/5 font-semibold flex items-center justify-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
                         {appTheme === 'dark' ? (
                           <Sun className="w-3.5 h-3.5 text-[#D9B45A]" />
@@ -4108,6 +4017,119 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                       </button>
                     )
                   )}
+                </div>
+              </div>
+
+              {/* Section B2: Quranic Riwayah & Mus'haf Font Selector */}
+              <div className="space-y-3 pt-2 border-t border-current/12 text-xs">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[11px] font-bold opacity-80">
+                      <BookOpen className="w-3.5 h-3.5" />
+                      <span>{t('الرواية والقراءة القرآنية', 'Quranic Narration (Riwayah)')}</span>
+                    </div>
+                    <span className={`text-[11px] font-bold ${isLightPaper ? 'text-[#8A6418]' : 'text-[#D9B45A]'}`}>
+                      {lang === 'ar' ? effectiveRiwayahMeta.shortAr : effectiveRiwayahMeta.shortEn}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {RIWAYAT_LIST.map((r) => {
+                      const isSelected = effectiveRiwayah === r.id;
+                      return (
+                        <button
+                          key={r.id}
+                          type="button"
+                          aria-pressed={isSelected}
+                          onClick={() => handleSelectRiwayah(r.id)}
+                          className={`min-h-[52px] px-3 py-2 rounded-xl border text-start flex flex-col justify-center gap-0.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                            isSelected
+                              ? 'bg-[#1F3A6E] text-[#F6EFDD] border-[#D9B45A]/60 shadow-sm'
+                              : 'border-current/15 hover:bg-current/5'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 w-full">
+                            <span className="font-bold text-xs">{lang === 'ar' ? r.nameAr : r.nameEn}</span>
+                            {r.hasPerAyahAudio && (
+                              <Volume2
+                                className={`w-3.5 h-3.5 shrink-0 ${
+                                  isSelected ? 'text-[#D9B45A]' : 'opacity-60'
+                                }`}
+                                aria-label={t('تلاوة صوتية متوفرة', 'Audio recitation available')}
+                              />
+                            )}
+                          </div>
+                          <span className={`text-[10px] leading-snug ${isSelected ? 'text-[#F6EFDD]/80' : 'opacity-65'}`}>
+                            {lang === 'ar' ? r.regionAr : r.regionEn}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {effectiveRiwayah !== 'hafs' && (
+                    <div
+                      className={`px-3 py-2 rounded-xl border text-[11px] leading-relaxed ${
+                        isLightPaper
+                          ? 'bg-[#EFE6D1]/70 border-[#8A6418]/25 text-[#5C5549]'
+                          : 'bg-[#172235]/70 border-[#D9B45A]/25 text-[#F6EFDD]/80'
+                      }`}
+                    >
+                      {effectiveRiwayah === 'warsh'
+                        ? t(
+                            'تُعرض الآيات برواية ورش عن نافع مع دعم القراء المتخصصين برواية ورش، بينما تبقى ألوان التجويد مخصصة لمصحف حفص العثماني.',
+                            'Verses follow Warsh an Nafi with matching Warsh audio reciters; Tajweed rule colors apply to Hafs Uthmani script.'
+                          )
+                        : t(
+                            'تُعرض الآيات بنص الرواية المختارة. التلاوة الصوتية وألوان التجويد حالياً وفق مصحف حفص العثماني.',
+                            'Verses follow the selected narration script. Audio recitations and Tajweed colors currently follow Hafs.'
+                          )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-2 pt-1">
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold opacity-80">
+                    <Type className="w-3.5 h-3.5" />
+                    <span>{t('خط كتابة المصحف', "Mus'haf Calligraphy Font")}</span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {MUSHAF_FONTS_LIST.map((font) => {
+                      const isSelected = effectiveMushafFont === font.id;
+                      return (
+                        <button
+                          key={font.id}
+                          type="button"
+                          aria-pressed={isSelected}
+                          onClick={() => handleSelectMushafFont(font.id)}
+                          className={`w-full min-h-[54px] px-3 py-2 rounded-xl border text-start flex items-center justify-between gap-3 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                            isSelected
+                              ? 'bg-[#1F3A6E] text-[#F6EFDD] border-[#D9B45A]/60 shadow-sm'
+                              : 'border-current/15 hover:bg-current/5'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="font-bold text-xs truncate">
+                              {lang === 'ar' ? font.nameAr : font.nameEn}
+                            </div>
+                            <div className={`text-[10px] truncate ${isSelected ? 'text-[#F6EFDD]/80' : 'opacity-65'}`}>
+                              {lang === 'ar' ? font.descAr : font.descEn}
+                            </div>
+                          </div>
+                          <span
+                            dir="rtl"
+                            lang="ar"
+                            className={`text-base sm:text-lg shrink-0 ${
+                              isSelected ? 'text-[#D9B45A]' : isLightPaper ? 'text-[#1B1A17]' : 'text-[#F6EFDD]'
+                            }`}
+                            style={{ fontFamily: font.cssFamily }}
+                          >
+                            {font.sampleText}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
 
@@ -4202,7 +4224,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
               </button>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
               {onAyahAudioSelect && (
                 <button
                   type="button"
@@ -4255,6 +4277,47 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                     : t('علامة وقف', 'Bookmark')}
                 </span>
               </button>
+
+              {(() => {
+                const copyKey = `${quickActionTarget.surahNumber}:${quickActionTarget.ayah.numberInSurah}`;
+                const isCopied = copiedQuickAyahKey === copyKey;
+                return (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const title = t(
+                        `سورة ${quickActionTarget.surahName}`,
+                        `Surah ${resolveSurahTitle(quickActionTarget.surahNumber, quickActionTarget.surahName)}`
+                      );
+                      const text = formatAyahClipboardText({
+                        ayahText: quickActionTarget.ayah.text,
+                        surahTitle: title,
+                        ayahNumber: quickActionTarget.ayah.numberInSurah,
+                        isEnglish: lang === 'en',
+                      });
+                      const ok = await copyTextToClipboard(text);
+                      if (ok) {
+                        setCopiedQuickAyahKey(copyKey);
+                        setTimeout(() => {
+                          setCopiedQuickAyahKey((prev) => (prev === copyKey ? null : prev));
+                        }, 2000);
+                      }
+                    }}
+                    className={`min-h-[44px] py-2 px-2.5 rounded-xl border font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+                      isCopied
+                        ? 'bg-emerald-600/15 border-emerald-600/50 text-emerald-700 dark:text-emerald-300'
+                        : 'border-current/20 hover:bg-current/5'
+                    }`}
+                  >
+                    {isCopied ? (
+                      <Check className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <Copy className={`w-4 h-4 shrink-0 ${isLightPaper ? 'text-[#8A6418]' : 'text-[#D9B45A]'}`} />
+                    )}
+                    <span>{isCopied ? t('تم النسخ', 'Copied') : t('نسخ الآية', 'Copy Ayah')}</span>
+                  </button>
+                );
+              })()}
 
               {onOpenShareModal && (
                 <button

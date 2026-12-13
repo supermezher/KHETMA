@@ -67,9 +67,12 @@ describe('User backup size limits & deep field sanitization', () => {
       readerPrefs: {
         theme: 'malicious',
         fontSize: 999,
-        autoScrollSpeed: 0.5,
+        autoScrollSpeed: 5,
         isTajweedActive: 'yes',
+        riwayah: 'warsh',
+        mushafFont: 'bad-font',
       },
+      customDockOrder: ['khatma', 'bad-id', 'khatma', 'mushaf'],
     });
 
     const parsed = validateAndParseUserBackup(dirtyBackup);
@@ -100,8 +103,12 @@ describe('User backup size limits & deep field sanitization', () => {
     });
     expect(parsed.data.readerPrefs).toEqual({
       fontSize: 48,
-      autoScrollSpeed: 0.5,
+      autoScrollSpeed: 5,
+      riwayah: 'warsh',
     });
+    expect(parsed.data.customDockOrder?.slice(0, 2)).toEqual(['khatma', 'mushaf']);
+    expect(parsed.data.customDockOrder).toHaveLength(12);
+    expect(parsed.data.customDockOrder).not.toContain('bad-id');
   });
 
   it('sanitizes localStorage collective khatma parts and recovers cleanly from malformed items', () => {
