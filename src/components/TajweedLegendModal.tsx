@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { X, Sparkles } from 'lucide-react';
 import {
   TAJWEED_RULES,
@@ -7,6 +7,7 @@ import {
   getTajweedRuleMizan,
 } from '../data/tajweedRules';
 import { useLanguage } from '../utils/i18n';
+import { useModalFocusTrap } from '../utils/phase3Helpers';
 
 interface TajweedLegendModalProps {
   isOpen: boolean;
@@ -15,18 +16,9 @@ interface TajweedLegendModalProps {
 
 export const TajweedLegendModal: React.FC<TajweedLegendModalProps> = ({ isOpen, onClose }) => {
   const { lang, t } = useLanguage();
+  const dialogCardRef = useRef<HTMLDivElement | null>(null);
 
-  React.useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
-    if (isOpen) {
-      window.addEventListener('keydown', handleKeyDown);
-      return () => window.removeEventListener('keydown', handleKeyDown);
-    }
-  }, [isOpen, onClose]);
+  useModalFocusTrap(isOpen, dialogCardRef, onClose);
 
   if (!isOpen) return null;
 
@@ -37,7 +29,10 @@ export const TajweedLegendModal: React.FC<TajweedLegendModalProps> = ({ isOpen, 
       aria-labelledby="tajweed-legend-title"
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 dark:bg-black/80 backdrop-blur-sm animate-in fade-in duration-150"
     >
-      <div className="relative w-full max-w-xl bg-[#FBF7EE] dark:bg-[#10161f] border border-[#8A6418]/30 dark:border-[#D9B45A]/30 rounded-2xl shadow-2xl p-5 sm:p-6 space-y-4 max-h-[85vh] overflow-y-auto">
+      <div
+        ref={dialogCardRef}
+        className="relative w-full max-w-xl bg-[#FBF7EE] dark:bg-[#10161f] border border-[#8A6418]/30 dark:border-[#D9B45A]/30 rounded-2xl shadow-2xl p-5 sm:p-6 space-y-4 max-h-[85vh] overflow-y-auto"
+      >
         <div className="flex items-center justify-between pb-3 border-b border-[#E3D9C3] dark:border-slate-800">
           <div className="flex items-center gap-2.5 text-[#8A6418] dark:text-[#D9B45A] font-bold">
             <Sparkles className="w-5 h-5" />
@@ -49,7 +44,7 @@ export const TajweedLegendModal: React.FC<TajweedLegendModalProps> = ({ isOpen, 
             type="button"
             onClick={onClose}
             aria-label={t('إغلاق الدليل', 'Close guide')}
-            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-[#5E584E] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-[#5E584E] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
           >
             <X className="w-5 h-5" />
           </button>
@@ -99,7 +94,7 @@ export const TajweedLegendModal: React.FC<TajweedLegendModalProps> = ({ isOpen, 
           <button
             type="button"
             onClick={onClose}
-            className="w-full min-h-[44px] py-2.5 bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#2E5499] dark:border-[#648CD4]/40 text-[#FBF7EE] dark:text-[#F6EFDD] font-bold rounded-xl text-xs transition-colors cursor-pointer"
+            className="w-full min-h-[44px] py-2.5 bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#2E5499] dark:border-[#648CD4]/40 text-[#FBF7EE] dark:text-[#F6EFDD] font-bold rounded-xl text-xs transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
           >
             {t('فهمت، العودة للمصحف', "Got it, back to Mus'haf")}
           </button>

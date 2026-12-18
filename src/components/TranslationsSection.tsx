@@ -27,6 +27,9 @@ import {
 import { SURAHS_LIST, getRevelationTypeLabel, getSurahDisplayName } from '../data/quranMetadata';
 import { formatLocalizedDigits, useLanguage } from '../utils/i18n';
 import { toArabicIndic } from './khatma/KhatmaRing';
+import { useModalFocusTrap } from '../utils/phase3Helpers';
+import { resolveInitialTranslationSurah } from '../utils/phase5Helpers';
+import { handleTabListKeyNavigation } from '../utils/phase9Helpers';
 import {
   MAX_TRANSLATION_FONT_SIZE,
   MIN_TRANSLATION_FONT_SIZE,
@@ -200,17 +203,9 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
 
   const [subTab, setSubTab] = useState<SectionSubTab>('reader');
   const [selectedEditionId, setSelectedEditionId] = useState<string>(initialPrefs.editionId);
-  const [selectedSurahNumber, setSelectedSurahNumber] = useState<number>(() => {
-    if (
-      typeof initialSurahNumber === 'number' &&
-      Number.isInteger(initialSurahNumber) &&
-      initialSurahNumber >= 1 &&
-      initialSurahNumber <= 114
-    ) {
-      return initialPrefs.surahNumber || initialSurahNumber;
-    }
-    return initialPrefs.surahNumber;
-  });
+  const [selectedSurahNumber, setSelectedSurahNumber] = useState<number>(() =>
+    resolveInitialTranslationSurah(initialSurahNumber, initialPrefs.surahNumber)
+  );
   const [displayMode, setDisplayMode] = useState<TranslationDisplayMode>(initialPrefs.displayMode);
   const [fontSize, setFontSize] = useState<number>(initialPrefs.fontSize);
   const [autoFollowAudio, setAutoFollowAudio] = useState<boolean>(true);
@@ -249,6 +244,21 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
   const verseRefs = useRef<Record<number, HTMLElement | null>>({});
   const downloadAbortRef = useRef<AbortController | null>(null);
   const jsonFileInputRef = useRef<HTMLInputElement | null>(null);
+  const mobileDrawerRef = useRef<HTMLDivElement | null>(null);
+  const subTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  useModalFocusTrap(isMobileSurahDrawerOpen, mobileDrawerRef, () => setIsMobileSurahDrawerOpen(false));
+
+  useEffect(() => {
+    if (
+      typeof initialSurahNumber === 'number' &&
+      Number.isInteger(initialSurahNumber) &&
+      initialSurahNumber >= 1 &&
+      initialSurahNumber <= 114
+    ) {
+      setSelectedSurahNumber(initialSurahNumber);
+    }
+  }, [initialSurahNumber]);
 
   const currentEdition = useMemo(
     () => getTranslationEditionById(selectedEditionId),
@@ -598,7 +608,7 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
                 ? t(`إيقاف تلاوة الآية ${verse.ayahNumber}`, `Pause verse ${verse.ayahNumber}`)
                 : t(`استماع إلى الآية ${verse.ayahNumber}`, `Listen to verse ${verse.ayahNumber}`)
             }
-            className={`min-h-[38px] px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+            className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
               isThisVersePlaying
                 ? 'bg-[#D9B45A] text-[#1B1A17] shadow-sm'
                 : 'bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD]'
@@ -621,12 +631,13 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
         <button
           type="button"
           onClick={() => handleToggleFavorite(verse)}
+          aria-pressed={isFav}
           aria-label={
             isFav
               ? t(`إزالة الآية ${verse.ayahNumber} من المفضلة`, `Remove verse ${verse.ayahNumber} from favorites`)
               : t(`حفظ الآية ${verse.ayahNumber} في المفضلة`, `Save verse ${verse.ayahNumber} to favorites`)
           }
-          className={`min-h-[38px] min-w-[38px] px-2.5 py-1.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+          className={`min-h-[40px] min-w-[40px] px-2.5 py-1.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
             isFav
               ? 'bg-[#D9B45A]/15 border-[#8A6418] dark:border-[#D9B45A] text-[#8A6418] dark:text-[#D9B45A]'
               : 'border-[#8A6418]/25 dark:border-[#D9B45A]/25 hover:bg-[#EFE6D1] dark:hover:bg-[#10161f] text-[#1B1A17] dark:text-[#E9E3D3]'
@@ -655,7 +666,7 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
               `مشاركة بطاقة الآية ${verse.ayahNumber} مع الترجمة`,
               `Share verse ${verse.ayahNumber} card with translation`
             )}
-            className="min-h-[38px] min-w-[38px] px-2.5 py-1.5 rounded-xl border border-[#8A6418]/25 dark:border-[#D9B45A]/25 hover:bg-[#EFE6D1] dark:hover:bg-[#10161f] text-xs font-semibold text-[#1B1A17] dark:text-[#E9E3D3] flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            className="min-h-[40px] min-w-[40px] px-2.5 py-1.5 rounded-xl border border-[#8A6418]/25 dark:border-[#D9B45A]/25 hover:bg-[#EFE6D1] dark:hover:bg-[#10161f] text-xs font-semibold text-[#1B1A17] dark:text-[#E9E3D3] flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
           >
             <Share2 className="w-3.5 h-3.5 text-[#8A6418] dark:text-[#D9B45A] shrink-0" />
             {!compact && <span className="hidden sm:inline">{t('بطاقة', 'Card')}</span>}
@@ -669,7 +680,7 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
             `نسخ الآية ${verse.ayahNumber} والترجمة`,
             `Copy verse ${verse.ayahNumber} and translation`
           )}
-          className="min-h-[38px] min-w-[38px] px-2.5 py-1.5 rounded-xl border border-[#8A6418]/25 dark:border-[#D9B45A]/25 hover:bg-[#EFE6D1] dark:hover:bg-[#10161f] text-xs font-semibold text-[#1B1A17] dark:text-[#E9E3D3] flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+          className="min-h-[40px] min-w-[40px] px-2.5 py-1.5 rounded-xl border border-[#8A6418]/25 dark:border-[#D9B45A]/25 hover:bg-[#EFE6D1] dark:hover:bg-[#10161f] text-xs font-semibold text-[#1B1A17] dark:text-[#E9E3D3] flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
         >
           {isCopied ? (
             <>
@@ -696,7 +707,7 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
               `فتح الآية ${verse.ayahNumber} في المصحف`,
               `Open verse ${verse.ayahNumber} in Mus'haf`
             )}
-            className="min-h-[38px] px-2.5 py-1.5 rounded-xl border border-[#8A6418]/25 dark:border-[#D9B45A]/25 hover:bg-[#EFE6D1] dark:hover:bg-[#10161f] text-xs font-semibold text-[#1B1A17] dark:text-[#E9E3D3] flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            className="min-h-[40px] px-2.5 py-1.5 rounded-xl border border-[#8A6418]/25 dark:border-[#D9B45A]/25 hover:bg-[#EFE6D1] dark:hover:bg-[#10161f] text-xs font-semibold text-[#1B1A17] dark:text-[#E9E3D3] flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
           >
             <BookOpen className="w-3.5 h-3.5 text-[#8A6418] dark:text-[#D9B45A] shrink-0" />
             <span className="hidden md:inline">{t('المصحف', "Mus'haf")}</span>
@@ -740,43 +751,66 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
               aria-label={t('أقسام الترجمات', 'Translation sections')}
               className="inline-flex rounded-2xl p-1 bg-[#EFE6D1]/85 dark:bg-[#0b1018] border border-[#8A6418]/25 dark:border-[#D9B45A]/25"
             >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={subTab === 'reader'}
-                onClick={() => setSubTab('reader')}
-                className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                  subTab === 'reader'
-                    ? 'bg-[#1F3A6E] text-[#F6EFDD] shadow-sm'
-                    : 'text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-[#F6EFDD]'
-                }`}
-              >
-                <BookOpen className="w-3.5 h-3.5 text-[#D9B45A]" />
-                <span>{t('قراءة السورة', 'Read Surah')}</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={subTab === 'favorites'}
-                onClick={() => setSubTab('favorites')}
-                className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                  subTab === 'favorites'
-                    ? 'bg-[#1F3A6E] text-[#F6EFDD] shadow-sm'
-                    : 'text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-[#F6EFDD]'
-                }`}
-              >
-                <Heart className="w-3.5 h-3.5 text-[#D9B45A]" />
-                <span>
-                  {t('المفضلة', 'Favorites')} ({formatLocalizedDigits(favorites.length, lang)})
-                </span>
-              </button>
+              {(
+                [
+                  {
+                    id: 'reader' as const,
+                    label: t('قراءة السورة', 'Read Surah'),
+                    icon: <BookOpen className="w-3.5 h-3.5 text-[#D9B45A]" />,
+                  },
+                  {
+                    id: 'favorites' as const,
+                    label: `${t('المفضلة', 'Favorites')} (${formatLocalizedDigits(favorites.length, lang)})`,
+                    icon: <Heart className="w-3.5 h-3.5 text-[#D9B45A]" />,
+                  },
+                ]
+              ).map((tab, idx) => {
+                const isSelected = subTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    id={`translations-subtab-${tab.id}`}
+                    ref={(el) => {
+                      subTabRefs.current[tab.id] = el;
+                    }}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    aria-controls={`translations-tabpanel-${tab.id}`}
+                    tabIndex={isSelected ? 0 : -1}
+                    onClick={() => setSubTab(tab.id)}
+                    onKeyDown={(e) => {
+                      if (
+                        handleTabListKeyNavigation(
+                          idx,
+                          e.key,
+                          ['reader', 'favorites'],
+                          dir === 'rtl',
+                          setSubTab,
+                          subTabRefs.current
+                        )
+                      ) {
+                        e.preventDefault();
+                      }
+                    }}
+                    className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                      isSelected
+                        ? 'bg-[#1F3A6E] text-[#F6EFDD] shadow-sm'
+                        : 'text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-[#F6EFDD]'
+                    }`}
+                  >
+                    {tab.icon}
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
             </div>
 
             {subTab === 'reader' && (
               <button
                 type="button"
                 onClick={() => setIsMobileSurahDrawerOpen(true)}
-                className="lg:hidden min-h-[44px] px-4 py-2 rounded-2xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] font-bold text-xs flex items-center gap-2 whitespace-nowrap shrink-0 shadow cursor-pointer"
+                className="lg:hidden min-h-[44px] px-4 py-2 rounded-2xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] font-bold text-xs flex items-center gap-2 whitespace-nowrap shrink-0 shadow cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <List className="w-4 h-4 text-[#D9B45A]" />
                 <span>
@@ -804,13 +838,14 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
               <button
                 key={edition.id}
                 type="button"
+                aria-pressed={isSelected}
                 onClick={() => {
                   setSelectedEditionId(edition.id);
                   if (displayMode === 'compare') {
                     setDisplayMode('split');
                   }
                 }}
-                className={`min-h-[44px] p-3.5 rounded-2xl border text-start transition-all cursor-pointer flex flex-col justify-between gap-2 ${
+                className={`min-h-[44px] p-3.5 rounded-2xl border text-start transition-all cursor-pointer flex flex-col justify-between gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   isSelected
                     ? 'bg-[#1F3A6E] dark:bg-[#1F3A6E]/90 border-[#D9B45A] text-[#F6EFDD] shadow-md'
                     : 'bg-[#FBF7EE]/90 dark:bg-[#151d29]/85 border-[#8A6418]/25 dark:border-[#D9B45A]/25 text-[#1B1A17] dark:text-[#E9E3D3] hover:border-[#8A6418]/60 dark:hover:border-[#D9B45A]/60'
@@ -853,7 +888,8 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
             type="button"
             onClick={() => setIsStoragePanelOpen((v) => !v)}
             aria-expanded={isStoragePanelOpen}
-            className={`min-h-[44px] p-3.5 rounded-2xl border text-start transition-all cursor-pointer flex flex-col justify-between gap-2 ${
+            aria-controls="translations-storage-panel"
+            className={`min-h-[44px] p-3.5 rounded-2xl border text-start transition-all cursor-pointer flex flex-col justify-between gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
               isStoragePanelOpen
                 ? 'bg-[#EFE6D1] dark:bg-[#0b1018] border-[#8A6418] dark:border-[#D9B45A] text-[#1B1A17] dark:text-[#F6EFDD]'
                 : 'bg-[#FBF7EE]/90 dark:bg-[#151d29]/85 border-[#8A6418]/25 dark:border-[#D9B45A]/25 text-[#1B1A17] dark:text-[#E9E3D3] hover:border-[#8A6418]/60 dark:hover:border-[#D9B45A]/60'
@@ -881,7 +917,7 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
 
         {/* Collapsible Offline Pack & Audited JSON Import Panel */}
         {isStoragePanelOpen && (
-          <div className="relative z-10 rounded-2xl bg-[#FBF7EE] dark:bg-[#0b1018]/90 border border-[#8A6418]/30 dark:border-[#D9B45A]/25 p-4 space-y-3">
+          <div id="translations-storage-panel" className="relative z-10 rounded-2xl bg-[#FBF7EE] dark:bg-[#0b1018]/90 border border-[#8A6418]/30 dark:border-[#D9B45A]/25 p-4 space-y-3">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
               <div className="space-y-1">
                 <h3 className="text-xs sm:text-sm font-bold text-[#1B1A17] dark:text-[#F6EFDD]">
@@ -902,7 +938,7 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
                 <button
                   type="button"
                   onClick={handleDownloadFullEdition}
-                  className={`min-h-[42px] px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  className={`min-h-[42px] px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                     isDownloadingOffline
                       ? 'bg-rose-600 hover:bg-rose-700 text-white'
                       : 'bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD]'
@@ -932,7 +968,7 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
                 <button
                   type="button"
                   onClick={() => jsonFileInputRef.current?.click()}
-                  className="min-h-[42px] px-4 py-2 rounded-xl border border-[#8A6418]/35 dark:border-[#D9B45A]/35 bg-[#EFE6D1]/70 dark:bg-[#151d29] hover:bg-[#EFE6D1] dark:hover:bg-[#10161f] text-xs font-bold text-[#1B1A17] dark:text-[#F6EFDD] flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="min-h-[42px] px-4 py-2 rounded-xl border border-[#8A6418]/35 dark:border-[#D9B45A]/35 bg-[#EFE6D1]/70 dark:bg-[#151d29] hover:bg-[#EFE6D1] dark:hover:bg-[#10161f] text-xs font-bold text-[#1B1A17] dark:text-[#F6EFDD] flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <FileJson className="w-4 h-4 text-[#8A6418] dark:text-[#D9B45A]" />
                   <span>{t('استيراد ملف JSON', 'Import JSON File')}</span>
@@ -983,7 +1019,7 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
                   type="button"
                   onClick={() => setStorageNotice(null)}
                   aria-label={t('إغلاق الرسالة', 'Dismiss notice')}
-                  className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -995,7 +1031,12 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
 
       {/* ===================== FAVORITES VIEW ===================== */}
       {subTab === 'favorites' ? (
-        <section className="space-y-4">
+        <section
+          id="translations-tabpanel-favorites"
+          role="tabpanel"
+          aria-labelledby="translations-subtab-favorites"
+          className="space-y-4"
+        >
           <div className="rounded-3xl bg-[#FBF7EE] dark:bg-[#151d29] border border-[#8A6418]/25 dark:border-[#D9B45A]/25 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="text-lg font-bold font-kufi text-[#1B1A17] dark:text-[#F6EFDD]">
@@ -1031,7 +1072,7 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
               <button
                 type="button"
                 onClick={() => setSubTab('reader')}
-                className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] font-bold text-xs cursor-pointer"
+                className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] font-bold text-xs cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {t('العودة لقراءة السورة', 'Back to Surah Reader')}
               </button>
@@ -1066,7 +1107,7 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
                           <button
                             type="button"
                             onClick={() => onPlayAyah(fav.surahNumber, fav.ayahNumber)}
-                            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                            className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                           >
                             <Volume2 className="w-3.5 h-3.5 text-[#D9B45A]" />
                             <span>{t('استماع', 'Listen')}</span>
@@ -1089,7 +1130,7 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
                                 edition: editionObj,
                               })
                             }
-                            className="min-h-[38px] px-2.5 py-1.5 rounded-xl border border-[#8A6418]/25 dark:border-[#D9B45A]/25 hover:bg-[#EFE6D1] dark:hover:bg-[#10161f] text-xs font-semibold text-[#1B1A17] dark:text-[#E9E3D3] flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                            className="min-h-[40px] px-2.5 py-1.5 rounded-xl border border-[#8A6418]/25 dark:border-[#D9B45A]/25 hover:bg-[#EFE6D1] dark:hover:bg-[#10161f] text-xs font-semibold text-[#1B1A17] dark:text-[#E9E3D3] flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                           >
                             <Share2 className="w-3.5 h-3.5 text-[#8A6418] dark:text-[#D9B45A]" />
                             <span>{t('بطاقة', 'Card')}</span>
@@ -1111,7 +1152,7 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
                               fav.englishName
                             )
                           }
-                          className="min-h-[38px] px-2.5 py-1.5 rounded-xl border border-[#8A6418]/25 dark:border-[#D9B45A]/25 hover:bg-[#EFE6D1] dark:hover:bg-[#10161f] text-xs font-semibold text-[#1B1A17] dark:text-[#E9E3D3] flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                          className="min-h-[40px] px-2.5 py-1.5 rounded-xl border border-[#8A6418]/25 dark:border-[#D9B45A]/25 hover:bg-[#EFE6D1] dark:hover:bg-[#10161f] text-xs font-semibold text-[#1B1A17] dark:text-[#E9E3D3] flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                         >
                           {isCopied ? (
                             <>
@@ -1134,7 +1175,7 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
                             setSelectedEditionId(fav.editionId);
                             handleSelectSurah(fav.surahNumber);
                           }}
-                          className="min-h-[38px] px-2.5 py-1.5 rounded-xl border border-[#8A6418]/25 dark:border-[#D9B45A]/25 hover:bg-[#EFE6D1] dark:hover:bg-[#10161f] text-xs font-semibold text-[#1B1A17] dark:text-[#E9E3D3] cursor-pointer whitespace-nowrap shrink-0"
+                          className="min-h-[40px] px-2.5 py-1.5 rounded-xl border border-[#8A6418]/25 dark:border-[#D9B45A]/25 hover:bg-[#EFE6D1] dark:hover:bg-[#10161f] text-xs font-semibold text-[#1B1A17] dark:text-[#E9E3D3] cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                         >
                           {t('فتح السورة', 'Open Surah')}
                         </button>
@@ -1157,7 +1198,7 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
                             setFavorites(next);
                           }}
                           aria-label={t('حذف من المفضلة', 'Remove from favorites')}
-                          className="min-h-[38px] min-w-[38px] rounded-xl border border-rose-500/25 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-rose-600 dark:text-rose-400 flex items-center justify-center cursor-pointer"
+                          className="min-h-[40px] min-w-[40px] rounded-xl border border-rose-500/25 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-rose-600 dark:text-rose-400 flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -1190,7 +1231,12 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
         </section>
       ) : (
         /* ===================== DESKTOP 2-COLUMN READER LAYOUT ===================== */
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <div
+          id="translations-tabpanel-reader"
+          role="tabpanel"
+          aria-labelledby="translations-subtab-reader"
+          className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start"
+        >
           {/* Desktop Sidebar: Searchable 114-Surah Index */}
           <aside className="hidden lg:flex lg:col-span-4 xl:col-span-3 flex-col rounded-3xl bg-[#FBF7EE] dark:bg-[#151d29] border border-[#8A6418]/25 dark:border-[#D9B45A]/25 overflow-hidden sticky top-20 max-h-[calc(100vh-6.5rem)] shadow-sm">
             <div className="p-3.5 border-b border-[#8A6418]/20 dark:border-[#D9B45A]/20 space-y-2.5 bg-[#EFE6D1]/70 dark:bg-[#0b1018]">
@@ -1213,7 +1259,7 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
                     'Search Arabic, English, or number...'
                   )}
                   aria-label={t('البحث في فهرس السور', 'Search Surah index')}
-                  className="w-full min-h-[40px] ps-9 pe-3 py-1.5 rounded-xl bg-[#FBF7EE] dark:bg-[#10161f] border border-[#8A6418]/30 dark:border-[#D9B45A]/25 text-xs text-[#1B1A17] dark:text-[#F6EFDD] outline-none focus:border-[#8A6418] dark:focus:border-[#D9B45A]"
+                  className="w-full min-h-[40px] ps-9 pe-3 py-1.5 rounded-xl bg-[#FBF7EE] dark:bg-[#10161f] border border-[#8A6418]/30 dark:border-[#D9B45A]/25 text-xs text-[#1B1A17] dark:text-[#F6EFDD] focus:outline-none focus:border-[#8A6418] dark:focus:border-[#D9B45A] focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 />
               </div>
             </div>
@@ -1225,8 +1271,9 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
                   <button
                     key={s.number}
                     type="button"
+                    aria-current={isSelected ? 'true' : undefined}
                     onClick={() => handleSelectSurah(s.number)}
-                    className={`w-full min-h-[48px] px-3 py-2 rounded-2xl border text-start transition-all flex items-center justify-between gap-2 cursor-pointer ${
+                    className={`w-full min-h-[48px] px-3 py-2 rounded-2xl border text-start transition-all flex items-center justify-between gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                       isSelected
                         ? 'bg-[#1F3A6E] dark:bg-[#1F3A6E]/90 border-[#D9B45A] text-[#F6EFDD] shadow-sm'
                         : 'bg-transparent border-transparent hover:bg-[#EFE6D1]/70 dark:hover:bg-[#10161f]/80 text-[#1B1A17] dark:text-[#E9E3D3]'
@@ -1314,8 +1361,9 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
                         <button
                           key={mode.id}
                           type="button"
+                          aria-pressed={active}
                           onClick={() => setDisplayMode(mode.id)}
-                          className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                          className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                             active
                               ? 'bg-[#1F3A6E] text-[#F6EFDD] shadow-sm'
                               : 'text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-[#F6EFDD]'
@@ -1335,7 +1383,7 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
                       onClick={() => setFontSize((f) => clampTranslationFontSize(f - 1))}
                       disabled={fontSize <= MIN_TRANSLATION_FONT_SIZE}
                       aria-label={t('تصغير خط الترجمة', 'Decrease translation font size')}
-                      className="min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center text-[#1B1A17] dark:text-[#F6EFDD] hover:bg-[#FBF7EE] dark:hover:bg-[#151d29] disabled:opacity-35 cursor-pointer"
+                      className="min-w-[40px] min-h-[40px] rounded-lg flex items-center justify-center text-[#1B1A17] dark:text-[#F6EFDD] hover:bg-[#FBF7EE] dark:hover:bg-[#151d29] disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       <Minus className="w-3.5 h-3.5" />
                     </button>
@@ -1347,7 +1395,7 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
                       onClick={() => setFontSize((f) => clampTranslationFontSize(f + 1))}
                       disabled={fontSize >= MAX_TRANSLATION_FONT_SIZE}
                       aria-label={t('تكبير خط الترجمة', 'Increase translation font size')}
-                      className="min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center text-[#1B1A17] dark:text-[#F6EFDD] hover:bg-[#FBF7EE] dark:hover:bg-[#151d29] disabled:opacity-35 cursor-pointer"
+                      className="min-w-[40px] min-h-[40px] rounded-lg flex items-center justify-center text-[#1B1A17] dark:text-[#F6EFDD] hover:bg-[#FBF7EE] dark:hover:bg-[#151d29] disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       <Plus className="w-3.5 h-3.5" />
                     </button>
@@ -1364,14 +1412,14 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
                       onChange={(e) => setVerseQuery(e.target.value)}
                       placeholder={t('ابحث داخل السورة...', 'Search within Surah...')}
                       aria-label={t('البحث في آيات السورة', 'Search Surah verses')}
-                      className="w-full min-h-[40px] ps-9 pe-8 py-1.5 rounded-xl bg-[#F6EFDD]/60 dark:bg-[#10161f] border border-[#8A6418]/25 dark:border-[#D9B45A]/25 text-xs text-[#1B1A17] dark:text-[#F6EFDD] outline-none focus:border-[#8A6418] dark:focus:border-[#D9B45A]"
+                      className="w-full min-h-[40px] ps-9 pe-11 py-1.5 rounded-xl bg-[#F6EFDD]/60 dark:bg-[#10161f] border border-[#8A6418]/25 dark:border-[#D9B45A]/25 text-xs text-[#1B1A17] dark:text-[#F6EFDD] focus:outline-none focus:border-[#8A6418] dark:focus:border-[#D9B45A] focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     />
                     {verseQuery && (
                       <button
                         type="button"
                         onClick={() => setVerseQuery('')}
                         aria-label={t('مسح البحث', 'Clear search')}
-                        className="absolute end-2 top-2 min-w-[26px] min-h-[26px] rounded-lg flex items-center justify-center text-[#5C5549] dark:text-slate-400 hover:bg-[#EFE6D1] dark:hover:bg-[#151d29] cursor-pointer"
+                        className="absolute end-1 top-1/2 -translate-y-1/2 min-w-[40px] min-h-[40px] rounded-lg flex items-center justify-center text-[#5C5549] dark:text-slate-400 hover:bg-[#EFE6D1] dark:hover:bg-[#151d29] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
@@ -1380,8 +1428,9 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
 
                   <button
                     type="button"
+                    aria-pressed={autoFollowAudio}
                     onClick={() => setAutoFollowAudio((v) => !v)}
-                    className={`min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    className={`min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                       autoFollowAudio
                         ? 'bg-[#D9B45A]/15 border-[#8A6418]/50 dark:border-[#D9B45A]/60 text-[#8A6418] dark:text-[#D9B45A]'
                         : 'border-[#8A6418]/25 dark:border-[#D9B45A]/20 text-[#5C5549] dark:text-slate-400'
@@ -1397,7 +1446,7 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
                     <button
                       type="button"
                       onClick={() => onNavigateToAyah(selectedSurahNumber, 1)}
-                      className="min-h-[40px] px-3 py-1.5 rounded-xl border border-[#8A6418]/35 dark:border-[#D9B45A]/35 bg-[#EFE6D1]/70 dark:bg-[#0b1018] hover:bg-[#EFE6D1] dark:hover:bg-[#10161f] text-[#1B1A17] dark:text-[#F6EFDD] font-bold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                      className="min-h-[40px] px-3 py-1.5 rounded-xl border border-[#8A6418]/35 dark:border-[#D9B45A]/35 bg-[#EFE6D1]/70 dark:bg-[#0b1018] hover:bg-[#EFE6D1] dark:hover:bg-[#10161f] text-[#1B1A17] dark:text-[#F6EFDD] font-bold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       <BookOpen className="w-3.5 h-3.5 text-[#8A6418] dark:text-[#D9B45A]" />
                       <span>{t('فتح في المصحف', "Open in Mus'haf")}</span>
@@ -1429,7 +1478,7 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
                 <button
                   type="button"
                   onClick={() => setReloadNonce((n) => n + 1)}
-                  className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] font-bold text-xs flex items-center gap-2 cursor-pointer"
+                  className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] font-bold text-xs flex items-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <RefreshCw className="w-4 h-4 text-[#D9B45A]" />
                   <span>{t('إعادة المحاولة', 'Retry')}</span>
@@ -1784,7 +1833,7 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
                     type="button"
                     disabled={selectedSurahNumber <= 1}
                     onClick={() => handleSelectSurah(selectedSurahNumber - 1)}
-                    className="min-h-[44px] px-4 py-2.5 rounded-2xl bg-[#FBF7EE] dark:bg-[#151d29] border border-[#8A6418]/30 dark:border-[#D9B45A]/25 hover:border-[#8A6418] dark:hover:border-[#D9B45A] text-xs font-bold text-[#1B1A17] dark:text-[#F6EFDD] flex items-center gap-2 disabled:opacity-40 cursor-pointer"
+                    className="min-h-[44px] px-4 py-2.5 rounded-2xl bg-[#FBF7EE] dark:bg-[#151d29] border border-[#8A6418]/30 dark:border-[#D9B45A]/25 hover:border-[#8A6418] dark:hover:border-[#D9B45A] text-xs font-bold text-[#1B1A17] dark:text-[#F6EFDD] flex items-center gap-2 disabled:opacity-40 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     {dir === 'rtl' ? (
                       <ChevronRight className="w-4 h-4 text-[#8A6418] dark:text-[#D9B45A]" />
@@ -1804,7 +1853,7 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
                     type="button"
                     disabled={selectedSurahNumber >= 114}
                     onClick={() => handleSelectSurah(selectedSurahNumber + 1)}
-                    className="min-h-[44px] px-4 py-2.5 rounded-2xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-xs font-bold flex items-center gap-2 disabled:opacity-40 cursor-pointer"
+                    className="min-h-[44px] px-4 py-2.5 rounded-2xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-xs font-bold flex items-center gap-2 disabled:opacity-40 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     <span>
                       {selectedSurahNumber < 114
@@ -1834,6 +1883,7 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
             onClick={() => setIsMobileSurahDrawerOpen(false)}
           />
           <div
+            ref={mobileDrawerRef}
             role="dialog"
             aria-modal="true"
             aria-label={t('فهرس سور الترجمة', 'Translation Surah index')}
@@ -1848,7 +1898,7 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
                 type="button"
                 onClick={() => setIsMobileSurahDrawerOpen(false)}
                 aria-label={t('إغلاق الفهرس', 'Close index')}
-                className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-[#5C5549] dark:text-slate-300 hover:bg-[#EFE6D1] dark:hover:bg-[#10161f] cursor-pointer"
+                className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-[#5C5549] dark:text-slate-300 hover:bg-[#EFE6D1] dark:hover:bg-[#10161f] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1866,7 +1916,7 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
                     'Search Arabic, English, or number...'
                   )}
                   aria-label={t('بحث السورة', 'Search Surah')}
-                  className="w-full min-h-[42px] ps-9 pe-3 py-2 rounded-xl bg-[#F6EFDD]/60 dark:bg-[#10161f] border border-[#8A6418]/30 dark:border-[#D9B45A]/25 text-xs text-[#1B1A17] dark:text-[#F6EFDD] outline-none focus:border-[#8A6418] dark:focus:border-[#D9B45A]"
+                  className="w-full min-h-[42px] ps-9 pe-3 py-2 rounded-xl bg-[#F6EFDD]/60 dark:bg-[#10161f] border border-[#8A6418]/30 dark:border-[#D9B45A]/25 text-xs text-[#1B1A17] dark:text-[#F6EFDD] focus:outline-none focus:border-[#8A6418] dark:focus:border-[#D9B45A] focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 />
               </div>
             </div>
@@ -1878,8 +1928,9 @@ export const TranslationsSection: React.FC<TranslationsSectionProps> = ({
                   <button
                     key={s.number}
                     type="button"
+                    aria-current={isSelected ? 'true' : undefined}
                     onClick={() => handleSelectSurah(s.number)}
-                    className={`w-full min-h-[48px] px-3 py-2.5 rounded-2xl border text-start flex items-center justify-between gap-2 cursor-pointer ${
+                    className={`w-full min-h-[48px] px-3 py-2.5 rounded-2xl border text-start flex items-center justify-between gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                       isSelected
                         ? 'bg-[#1F3A6E] border-[#D9B45A] text-[#F6EFDD]'
                         : 'bg-[#F6EFDD]/50 dark:bg-[#10161f]/70 border-[#8A6418]/20 dark:border-[#D9B45A]/20 text-[#1B1A17] dark:text-[#E9E3D3]'

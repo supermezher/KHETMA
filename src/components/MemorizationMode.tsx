@@ -43,11 +43,28 @@ import {
   setPendingMushafPageTarget,
   consumePendingMushafPageState,
 } from '../utils/memorizationHelpers';
+import { copyTextToClipboard } from '../utils/phase2Helpers';
+import {
+  computeDueSpanForSurah,
+  formatHifzSessionSummaryText,
+} from '../utils/phase6Helpers';
+import { RECITERS_LIST } from '../data/reciters';
+import {
+  areAyahRefsCached,
+  cacheAyahRefsBatch,
+} from '../utils/audioOfflineCache';
+import {
+  buildMemorizationAudioRefs,
+  formatMemorizationCacheNotice,
+  handleTabListKeyNavigation,
+} from '../utils/phase9Helpers';
 import {
   Eye,
   EyeOff,
   RotateCcw,
+  Check,
   CheckCircle2,
+  Copy,
   Award,
   ChevronLeft,
   ChevronRight,
@@ -66,6 +83,9 @@ import {
   Timer,
   Sparkles,
   Trophy,
+  Download,
+  X,
+  AlertCircle,
 } from 'lucide-react';
 
 export type { MemorizationRepeatTarget, SrsRecord };
@@ -92,6 +112,7 @@ interface MemorizationModeProps {
   currentRepeat?: number;
   playbackCycleEvent?: PlaybackCycleEvent | null;
   reciterName?: string;
+  reciterServerKey?: string;
 }
 
 type RangePlaybackMode = 'single' | 'range' | 'range-loop';
@@ -126,6 +147,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
   currentRepeat: propCurrentRepeat,
   playbackCycleEvent,
   reciterName,
+  reciterServerKey,
 }) => {
   const { lang, isEnglish, t } = useLanguage();
   const currentSurahMeta = useMemo(
@@ -448,6 +470,100 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
   const safeIdx =
     activeAyahList.length > 0 ? Math.min(currentIdx, activeAyahList.length - 1) : 0;
   const currentAyah = activeAyahList[safeIdx] ?? null;
+
+  const activeReciterServerKey = reciterServerKey || RECITERS_LIST[0].serverKey;
+  const studyTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const scopeTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const quizTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  const memorizationAudioRefs = useMemo(
+    () => buildMemorizationAudioRefs(surahNumber, activeAyahList),
+    [surahNumber, activeAyahList]
+  );
+  const [isRangeAudioCached, setIsRangeAudioCached] = useState<boolean>(false);
+  const [isCachingRangeAudio, setIsCachingRangeAudio] = useState<boolean>(false);
+  const [rangeCacheProgress, setRangeCacheProgress] = useState<{
+    completed: number;
+    total: number;
+  } | null>(null);
+  const [rangeCacheNotice, setRangeCacheNotice] = useState<{
+    tone: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+  const rangeCacheAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    rangeCacheAbortRef.current?.abort();
+    rangeCacheAbortRef.current = null;
+    setIsCachingRangeAudio(false);
+    setRangeCacheProgress(null);
+
+    if (memorizationAudioRefs.length === 0) {
+      setIsRangeAudioCached(false);
+      return;
+    }
+
+    areAyahRefsCached(activeReciterServerKey, memorizationAudioRefs)
+      .then((cached) => {
+        if (!cancelled) setIsRangeAudioCached(cached);
+      })
+      .catch(() => {
+        if (!cancelled) setIsRangeAudioCached(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeReciterServerKey, memorizationAudioRefs]);
+
+  useEffect(() => {
+    return () => {
+      rangeCacheAbortRef.current?.abort();
+    };
+  }, []);
+
+  const handleToggleCacheRangeAudio = async () => {
+    if (isCachingRangeAudio) {
+      rangeCacheAbortRef.current?.abort();
+      return;
+    }
+    if (memorizationAudioRefs.length === 0) return;
+
+    const controller = new AbortController();
+    rangeCacheAbortRef.current = controller;
+    setIsCachingRangeAudio(true);
+    setRangeCacheNotice(null);
+    setRangeCacheProgress({ completed: 0, total: memorizationAudioRefs.length });
+
+    try {
+      const res = await cacheAyahRefsBatch(activeReciterServerKey, memorizationAudioRefs, {
+        signal: controller.signal,
+        onProgress: (completed, total) => setRangeCacheProgress({ completed, total }),
+      });
+
+      const label = reciterName || t('القارئ المحدد', 'selected reciter');
+      const notice = formatMemorizationCacheNotice(res, label, isEnglish);
+      setRangeCacheNotice(notice);
+      if (!res.aborted && res.failed === 0) {
+        setIsRangeAudioCached(true);
+      }
+    } catch {
+      setRangeCacheNotice({
+        tone: 'err',
+        text: t(
+          'تعذر تحميل الصوتيات حالياً؛ يرجى التحقق من اتصال الإنترنت.',
+          'Unable to download audio right now; please check your connection.'
+        ),
+      });
+    } finally {
+      if (rangeCacheAbortRef.current === controller) {
+        rangeCacheAbortRef.current = null;
+      }
+      setIsCachingRangeAudio(false);
+      setRangeCacheProgress(null);
+    }
+  };
 
   // Build prompts for both Quiz modes
   const baseLinkingPrompts = useMemo(
@@ -1251,6 +1367,33 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
     setMissedQuizIds([]);
   };
 
+  const [copiedSessionSummary, setCopiedSessionSummary] = useState<boolean>(false);
+
+  const trackedDueSpan = useMemo(
+    () => computeDueSpanForSurah(ayahs.length, srsMap, surahNumber, todayStr, 15),
+    [ayahs.length, srsMap, surahNumber, todayStr]
+  );
+
+  const handleCopySessionSummary = async () => {
+    const title = isEnglish ? `Surah ${displaySurahName}` : `سورة ${surahName}`;
+    const text = formatHifzSessionSummaryText({
+      surahTitle: title,
+      rangeStart,
+      rangeEnd,
+      masteredCount: rangeSummary.mastered,
+      totalInRange: rangeSummary.total,
+      dueInRange: rangeSummary.dueCount,
+      quizCorrect: quizScore.total > 0 ? quizScore.correct : undefined,
+      quizTotal: quizScore.total > 0 ? quizScore.total : undefined,
+      isEnglish,
+    });
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
+      setCopiedSessionSummary(true);
+      setTimeout(() => setCopiedSessionSummary(false), 2200);
+    }
+  };
+
   const masteredPct =
     rangeSummary.total > 0 ? Math.round((rangeSummary.mastered / rangeSummary.total) * 100) : 0;
 
@@ -1283,7 +1426,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                       if (isPlayingAudio) onPauseAudio?.();
                       onChangeSurah(Number(e.target.value));
                     }}
-                    className="bg-white dark:bg-slate-900 border border-[#D9B45A]/45 dark:border-[#D9B45A]/35 rounded-lg px-2.5 py-1 text-xs font-bold text-[#8A6418] dark:text-[#D9B45A] outline-none cursor-pointer hover:border-[#D9B45A]"
+                    className="min-h-[40px] bg-white dark:bg-slate-900 border border-[#D9B45A]/45 dark:border-[#D9B45A]/35 rounded-lg px-2.5 py-1 text-xs font-bold text-[#8A6418] dark:text-[#D9B45A] outline-none cursor-pointer hover:border-[#D9B45A] focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     {SURAHS_LIST.map((s) => (
                       <option key={s.number} value={s.number} className="bg-white text-[#1B1A17] dark:bg-slate-900 dark:text-[#F6EFDD]">
@@ -1309,33 +1452,72 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {/* Study Mode Switch */}
-            <div className="flex bg-white dark:bg-slate-950 p-1 rounded-xl border border-[#D9B45A]/30 dark:border-slate-800 text-xs">
-              <button
-                type="button"
-                onClick={() => handleSwitchTab('recite')}
-                className={`min-h-[36px] py-1.5 px-3 rounded-lg font-bold transition-colors cursor-pointer ${
-                  studyTab === 'recite'
-                    ? 'bg-[#1F3A6E] text-[#F6EFDD] border border-[#648CD4]/45'
-                    : 'text-[#6B6251] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
-                }`}
-              >
-                {t('التسميع المتدرج', 'Progressive Recite')}
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSwitchTab('linking-quiz')}
-                disabled={!canQuiz}
-                className={`min-h-[36px] py-1.5 px-3 rounded-lg font-bold flex items-center gap-1.5 transition-colors disabled:opacity-40 cursor-pointer ${
-                  studyTab === 'linking-quiz'
-                    ? 'bg-[#1F3A6E] text-[#F6EFDD] border border-[#648CD4]/45'
-                    : 'text-[#6B6251] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
-                }`}
-              >
-                <BrainCircuit className="w-3.5 h-3.5 text-[#D9B45A]" />
-                <span>{t('اختبار التثبيت', 'Retention Quiz')}</span>
-              </button>
+            <div
+              role="tablist"
+              aria-label={t('أنماط حلقة الحفظ', 'Memorization study modes')}
+              className="flex bg-white dark:bg-slate-950 p-1 rounded-xl border border-[#D9B45A]/30 dark:border-slate-800 text-xs"
+            >
+              {(
+                [
+                  {
+                    id: 'recite' as const,
+                    label: t('التسميع المتدرج', 'Progressive Recite'),
+                    disabled: false,
+                    icon: null,
+                  },
+                  {
+                    id: 'linking-quiz' as const,
+                    label: t('اختبار التثبيت', 'Retention Quiz'),
+                    disabled: !canQuiz,
+                    icon: <BrainCircuit className="w-3.5 h-3.5 text-[#D9B45A]" />,
+                  },
+                ]
+              ).map((tab, idx, arr) => {
+                const isSelected = studyTab === tab.id;
+                const enabledTabs = arr.filter((item) => !item.disabled).map((item) => item.id);
+                return (
+                  <button
+                    key={tab.id}
+                    id={`hifz-study-tab-${tab.id}`}
+                    ref={(el) => {
+                      studyTabRefs.current[tab.id] = el;
+                    }}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    aria-controls={`hifz-study-panel-${tab.id}`}
+                    tabIndex={isSelected ? 0 : -1}
+                    disabled={tab.disabled}
+                    onClick={() => handleSwitchTab(tab.id)}
+                    onKeyDown={(e) => {
+                      const curPos = enabledTabs.indexOf(tab.id);
+                      if (curPos === -1) return;
+                      if (
+                        handleTabListKeyNavigation(
+                          curPos,
+                          e.key,
+                          enabledTabs,
+                          !isEnglish,
+                          handleSwitchTab,
+                          studyTabRefs.current
+                        )
+                      ) {
+                        e.preventDefault();
+                      }
+                    }}
+                    className={`min-h-[40px] py-1.5 px-3 rounded-lg font-bold flex items-center gap-1.5 transition-colors disabled:opacity-40 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                      isSelected
+                        ? 'bg-[#1F3A6E] text-[#F6EFDD] border border-[#648CD4]/45'
+                        : 'text-[#6B6251] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
+                    }`}
+                  >
+                    {tab.icon}
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
             </div>
 
             <button
@@ -1346,7 +1528,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                 onPauseAudio?.();
                 onClose();
               }}
-              className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-[#F3E9D2] dark:hover:bg-slate-800 border border-[#D9B45A]/30 dark:border-slate-700 text-[#4B4539] dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer"
+              className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-[#F3E9D2] dark:hover:bg-slate-800 border border-[#D9B45A]/30 dark:border-slate-700 text-[#4B4539] dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               {t('خروج', 'Exit')}
             </button>
@@ -1362,7 +1544,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
             <button
               type="button"
               onClick={() => handleSwitchTab('recite')}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer ${
+              className={`min-h-[40px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                 studyTab === 'recite'
                   ? 'bg-[#1F3A6E]/10 dark:bg-[#1F3A6E]/55 text-[#1F3A6E] dark:text-[#F6EFDD] border border-[#1F3A6E]/25 dark:border-[#648CD4]/45'
                   : 'text-[#6B6251] dark:text-slate-400'
@@ -1377,7 +1559,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
               {isEnglish ? '→' : '←'}
             </span>
             <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold ${
+              className={`min-h-[40px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold ${
                 isVoiceChecking || isRecording || isCurrentAyahPlaying
                   ? 'bg-[#D9B45A]/25 text-[#8A6418] dark:text-[#D9B45A] border border-[#D9B45A]/50'
                   : 'text-[#6B6251] dark:text-slate-300'
@@ -1395,7 +1577,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
               type="button"
               disabled={!canQuiz}
               onClick={() => canQuiz && handleSwitchTab('linking-quiz')}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer disabled:opacity-40 ${
+              className={`min-h-[40px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                 studyTab === 'linking-quiz'
                   ? 'bg-[#1F3A6E] text-[#F6EFDD] border border-[#648CD4]/45'
                   : 'text-[#6B6251] dark:text-slate-300 hover:text-[#1F3A6E] dark:hover:text-[#D9B45A]'
@@ -1419,32 +1601,72 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2.5 text-xs">
             <div className="flex flex-wrap items-center gap-2">
               {/* Scope Mode Switch: By Ayah Span vs By Mushaf Page / Face */}
-              <div className="flex bg-white dark:bg-slate-950 p-0.5 rounded-xl border border-[#D9B45A]/30 dark:border-slate-800 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => handleSwitchScopeMode('ayah-range')}
-                  className={`min-h-[30px] px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer ${
-                    scopeMode === 'ayah-range'
-                      ? 'bg-[#D9B45A] text-[#10161f]'
-                      : 'text-[#6B6251] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
-                  }`}
-                >
-                  {t('بنطاق الآيات', 'By Ayah Range')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSwitchScopeMode('mushaf-page')}
-                  className={`min-h-[30px] px-2.5 py-1 rounded-lg font-bold flex items-center gap-1 transition-colors cursor-pointer ${
-                    scopeMode === 'mushaf-page'
-                      ? 'bg-[#D9B45A] text-[#10161f]'
-                      : 'text-[#6B6251] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
-                  }`}
-                >
-                  <BookOpen className="w-3 h-3" />
-                  <span>{t('بالصفحة / الوجه', "By Mus'haf Page")}</span>
-                </button>
+              <div
+                role="tablist"
+                aria-label={t('نطاق الحفظ', 'Memorization scope')}
+                className="flex bg-white dark:bg-slate-950 p-1 rounded-xl border border-[#D9B45A]/30 dark:border-slate-800 text-[11px]"
+              >
+                {(
+                  [
+                    {
+                      id: 'ayah-range' as const,
+                      label: t('بنطاق الآيات', 'By Ayah Range'),
+                      icon: null,
+                    },
+                    {
+                      id: 'mushaf-page' as const,
+                      label: t('بالصفحة / الوجه', "By Mus'haf Page"),
+                      icon: <BookOpen className="w-3.5 h-3.5" />,
+                    },
+                  ]
+                ).map((scopeOpt, idx) => {
+                  const isSelected = scopeMode === scopeOpt.id;
+                  return (
+                    <button
+                      key={scopeOpt.id}
+                      id={`hifz-scope-tab-${scopeOpt.id}`}
+                      ref={(el) => {
+                        scopeTabRefs.current[scopeOpt.id] = el;
+                      }}
+                      type="button"
+                      role="tab"
+                      aria-selected={isSelected}
+                      aria-controls="hifz-scope-panel"
+                      tabIndex={isSelected ? 0 : -1}
+                      onClick={() => handleSwitchScopeMode(scopeOpt.id)}
+                      onKeyDown={(e) => {
+                        if (
+                          handleTabListKeyNavigation(
+                            idx,
+                            e.key,
+                            ['ayah-range', 'mushaf-page'],
+                            !isEnglish,
+                            handleSwitchScopeMode,
+                            scopeTabRefs.current
+                          )
+                        ) {
+                          e.preventDefault();
+                        }
+                      }}
+                      className={`min-h-[40px] px-3 py-1.5 rounded-lg font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                        isSelected
+                          ? 'bg-[#D9B45A] text-[#10161f]'
+                          : 'text-[#6B6251] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
+                      }`}
+                    >
+                      {scopeOpt.icon}
+                      <span>{scopeOpt.label}</span>
+                    </button>
+                  );
+                })}
               </div>
 
+              <div
+                role="tabpanel"
+                id="hifz-scope-panel"
+                aria-labelledby={`hifz-scope-tab-${scopeMode}`}
+                className="contents"
+              >
               {scopeMode === 'ayah-range' ? (
                 <>
                   <div className="flex items-center gap-1.5 tabular-nums">
@@ -1455,7 +1677,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                       id="hifz-range-start"
                       value={rangeStart}
                       onChange={(e) => handleRangeChange(Number(e.target.value), rangeEnd)}
-                      className="min-h-[34px] bg-white dark:bg-slate-950 border border-[#D9B45A]/35 dark:border-slate-700/80 rounded-lg px-2 py-1 text-[#1B1A17] dark:text-[#F6EFDD] font-semibold outline-none cursor-pointer"
+                      className="min-h-[40px] bg-white dark:bg-slate-950 border border-[#D9B45A]/35 dark:border-slate-700/80 rounded-lg px-2.5 py-1 text-[#1B1A17] dark:text-[#F6EFDD] font-semibold outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       {ayahs.map((a) => (
                         <option key={a.numberInSurah} value={a.numberInSurah} className="bg-white text-[#1B1A17] dark:bg-slate-900 dark:text-[#F6EFDD]">
@@ -1470,7 +1692,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                       id="hifz-range-end"
                       value={rangeEnd}
                       onChange={(e) => handleRangeChange(rangeStart, Number(e.target.value))}
-                      className="min-h-[34px] bg-white dark:bg-slate-950 border border-[#D9B45A]/35 dark:border-slate-700/80 rounded-lg px-2 py-1 text-[#1B1A17] dark:text-[#F6EFDD] font-semibold outline-none cursor-pointer"
+                      className="min-h-[40px] bg-white dark:bg-slate-950 border border-[#D9B45A]/35 dark:border-slate-700/80 rounded-lg px-2.5 py-1 text-[#1B1A17] dark:text-[#F6EFDD] font-semibold outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       {ayahs
                         .filter((a) => a.numberInSurah >= rangeStart)
@@ -1483,12 +1705,27 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                   </div>
 
                   {/* Quick Span Presets */}
-                  <div className="flex items-center gap-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {trackedDueSpan && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleRangeChange(trackedDueSpan.start, trackedDueSpan.end);
+                          setOnlyDueFilter(true);
+                        }}
+                        className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/45 text-[11px] text-[#F6EFDD] font-bold cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                      >
+                        {t(
+                          `مراجعة المستحق (${formatLocalizedDigits(trackedDueSpan.trackedDueAyahs.length, lang)})`,
+                          `Review Due (${trackedDueSpan.trackedDueAyahs.length})`
+                        )}
+                      </button>
+                    )}
                     {ayahs.length > 5 && (
                       <button
                         type="button"
                         onClick={() => applyPresetRange(5)}
-                        className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 hover:bg-[#F3E9D2] dark:hover:bg-slate-800 border border-[#D9B45A]/25 dark:border-slate-800 text-[11px] text-[#4B4539] dark:text-slate-300 cursor-pointer"
+                        className="min-h-[40px] px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-[#F3E9D2] dark:hover:bg-slate-800 border border-[#D9B45A]/25 dark:border-slate-800 text-[11px] text-[#4B4539] dark:text-slate-300 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
                         {t('٥ آيات', '5 Ayahs')}
                       </button>
@@ -1497,7 +1734,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                       <button
                         type="button"
                         onClick={() => applyPresetRange(10)}
-                        className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 hover:bg-[#F3E9D2] dark:hover:bg-slate-800 border border-[#D9B45A]/25 dark:border-slate-800 text-[11px] text-[#4B4539] dark:text-slate-300 cursor-pointer"
+                        className="min-h-[40px] px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-[#F3E9D2] dark:hover:bg-slate-800 border border-[#D9B45A]/25 dark:border-slate-800 text-[11px] text-[#4B4539] dark:text-slate-300 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
                         {t('١٠ آيات', '10 Ayahs')}
                       </button>
@@ -1506,7 +1743,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                       <button
                         type="button"
                         onClick={() => applyPresetRange('all')}
-                        className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 hover:bg-[#F3E9D2] dark:hover:bg-slate-800 border border-[#D9B45A]/30 dark:border-slate-800 text-[11px] text-[#8A6418] dark:text-[#D9B45A] font-semibold cursor-pointer"
+                        className="min-h-[40px] px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-[#F3E9D2] dark:hover:bg-slate-800 border border-[#D9B45A]/30 dark:border-slate-800 text-[11px] text-[#8A6418] dark:text-[#D9B45A] font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
                         {t('كامل السورة', 'Full Surah')}
                       </button>
@@ -1522,7 +1759,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                     onClick={() => handleSelectMushafPage(selectedPageNumber - 1)}
                     title={t('الوجه السابق في المصحف', "Previous Mus'haf page")}
                     aria-label={t('الوجه السابق', 'Previous page')}
-                    className="min-h-[34px] px-2 rounded-lg bg-white dark:bg-slate-950 hover:bg-[#F3E9D2] dark:hover:bg-slate-800 border border-[#D9B45A]/30 dark:border-slate-700/80 text-[#1B1A17] dark:text-slate-200 disabled:opacity-35 flex items-center gap-1 cursor-pointer"
+                    className="min-h-[40px] px-2.5 rounded-lg bg-white dark:bg-slate-950 hover:bg-[#F3E9D2] dark:hover:bg-slate-800 border border-[#D9B45A]/30 dark:border-slate-700/80 text-[#1B1A17] dark:text-slate-200 disabled:opacity-35 flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     {isEnglish ? (
                       <ChevronLeft className="w-3.5 h-3.5 text-[#8A6418] dark:text-[#D9B45A]" />
@@ -1536,7 +1773,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                     aria-label={t('اختيار صفحة المصحف من السورة', "Select Mus'haf page for Surah")}
                     value={activePageSpan?.pageNumber ?? selectedPageNumber}
                     onChange={(e) => handleSelectMushafPage(Number(e.target.value))}
-                    className="min-h-[34px] bg-white dark:bg-slate-950 border border-[#D9B45A]/45 dark:border-[#D9B45A]/40 rounded-lg px-2.5 py-1 text-[#1B1A17] dark:text-[#F6EFDD] font-semibold outline-none cursor-pointer"
+                    className="min-h-[40px] bg-white dark:bg-slate-950 border border-[#D9B45A]/45 dark:border-[#D9B45A]/40 rounded-lg px-2.5 py-1 text-[#1B1A17] dark:text-[#F6EFDD] font-semibold outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     {surahPageSpans.map((sp) => {
                       const stats = computePageMasteryStats(sp, ayahs, srsMap, surahNumber, todayStr);
@@ -1558,7 +1795,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                     onClick={() => handleSelectMushafPage(selectedPageNumber + 1)}
                     title={t('الوجه التالي في المصحف', "Next Mus'haf page")}
                     aria-label={t('الوجه التالي', 'Next page')}
-                    className="min-h-[34px] px-2 rounded-lg bg-white dark:bg-slate-950 hover:bg-[#F3E9D2] dark:hover:bg-slate-800 border border-[#D9B45A]/30 dark:border-slate-700/80 text-[#1B1A17] dark:text-slate-200 disabled:opacity-35 flex items-center gap-1 cursor-pointer"
+                    className="min-h-[40px] px-2.5 rounded-lg bg-white dark:bg-slate-950 hover:bg-[#F3E9D2] dark:hover:bg-slate-800 border border-[#D9B45A]/30 dark:border-slate-700/80 text-[#1B1A17] dark:text-slate-200 disabled:opacity-35 flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     <span className="hidden sm:inline text-[11px]">{t('التالي', 'Next')}</span>
                     {isEnglish ? (
@@ -1586,12 +1823,12 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                         aria-label={t('رقم الصفحة في المصحف (١ إلى ٦٠٤)', "Mus'haf page number (1 to 604)")}
                         value={pageJumpInput}
                         onChange={(e) => setPageJumpInput(e.target.value)}
-                        className="w-16 min-h-[34px] bg-white dark:bg-slate-950 border border-[#D9B45A]/35 dark:border-slate-700/80 rounded-lg px-2 py-1 text-center text-[#8A6418] dark:text-[#D9B45A] font-bold outline-none focus:border-[#D9B45A]"
+                        className="w-16 min-h-[40px] bg-white dark:bg-slate-950 border border-[#D9B45A]/35 dark:border-slate-700/80 rounded-lg px-2 py-1 text-center text-[#8A6418] dark:text-[#D9B45A] font-bold outline-none focus:border-[#D9B45A] focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       />
                       <button
                         type="submit"
                         disabled={isJumpingPage}
-                        className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/45 text-[#F6EFDD] text-[11px] font-bold cursor-pointer disabled:opacity-45"
+                        className="min-h-[40px] px-3 py-1 rounded-lg bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/45 text-[#F6EFDD] text-[11px] font-bold cursor-pointer disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
                         {isJumpingPage ? '…' : t('انتقال', 'Go')}
                       </button>
@@ -1599,10 +1836,11 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                   )}
                 </div>
               )}
+              </div>
             </div>
 
-            {/* Range Mastery Bar */}
-            <div className="flex items-center gap-2.5 tabular-nums">
+            {/* Range Mastery Bar + Offline Range Audio + Copy Session Summary */}
+            <div className="flex flex-wrap items-center gap-2 tabular-nums">
               <span className="text-[11px] text-[#4B4539] dark:text-slate-300">
                 {scopeMode === 'mushaf-page'
                   ? t('إتقان الوجه:', 'Page Mastery:')
@@ -1612,7 +1850,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                   {t('٪', '%')}
                 </strong>
               </span>
-              <div className="w-24 h-2 rounded-full bg-white dark:bg-slate-900 border border-[#D9B45A]/30 dark:border-slate-800 overflow-hidden">
+              <div className="w-20 sm:w-24 h-2 rounded-full bg-white dark:bg-slate-900 border border-[#D9B45A]/30 dark:border-slate-800 overflow-hidden">
                 <div
                   className={`h-full transition-all duration-300 ${
                     isEnglish
@@ -1622,8 +1860,104 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                   style={{ width: `${masteredPct}%` }}
                 />
               </div>
+
+              {memorizationAudioRefs.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleToggleCacheRangeAudio()}
+                  title={t(
+                    'حفظ تلاوات هذا المقطع في الذاكرة المحلية للعمل دون إنترنت',
+                    'Save recitation clips for this range for offline practice'
+                  )}
+                  className={`min-h-[40px] px-2.5 py-1.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                    isCachingRangeAudio
+                      ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-400 text-rose-700 dark:text-rose-200'
+                      : isRangeAudioCached
+                      ? 'bg-emerald-50 dark:bg-emerald-950/55 border-emerald-500/45 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-white dark:bg-slate-900 border-[#D9B45A]/30 dark:border-slate-700 text-[#1F3A6E] dark:text-[#D9B45A] hover:border-[#D9B45A]'
+                  }`}
+                >
+                  {isCachingRangeAudio ? (
+                    <>
+                      <X className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {rangeCacheProgress
+                          ? `${formatLocalizedDigits(rangeCacheProgress.completed, lang)}/${formatLocalizedDigits(rangeCacheProgress.total, lang)} · ${t('إيقاف', 'Stop')}`
+                          : t('إيقاف', 'Stop')}
+                      </span>
+                    </>
+                  ) : isRangeAudioCached ? (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>{t('صوت النطاق محفوظ', 'Offline Ready')}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Download className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {t(
+                          `حفظ صوت المقطع (${formatLocalizedDigits(memorizationAudioRefs.length, lang)})`,
+                          `Save Audio (${memorizationAudioRefs.length})`
+                        )}
+                      </span>
+                    </>
+                  )}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => void handleCopySessionSummary()}
+                aria-label={t('نسخ ملخص جلسة الحفظ', 'Copy Hifz session summary')}
+                title={t('نسخ ملخص التقدم للمتابعة أو المشاركة', 'Copy progress summary to share')}
+                className={`min-h-[40px] px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                  copiedSessionSummary
+                    ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-500/45 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-white dark:bg-slate-900 border-[#D9B45A]/25 dark:border-slate-800 text-[#4B4539] dark:text-slate-300 hover:border-[#D9B45A]'
+                }`}
+              >
+                {copiedSessionSummary ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    <span>{t('تم النسخ', 'Copied')}</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5 text-[#8A6418] dark:text-[#D9B45A]" />
+                    <span className="hidden sm:inline">{t('ملخص الجلسة', 'Summary')}</span>
+                  </>
+                )}
+              </button>
             </div>
           </div>
+
+          {rangeCacheNotice && (
+            <div
+              role="status"
+              className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-[11px] ${
+                rangeCacheNotice.tone === 'err'
+                  ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-400/50 text-rose-800 dark:text-rose-200'
+                  : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-500/40 text-emerald-800 dark:text-emerald-200'
+              }`}
+            >
+              <span className="flex items-center gap-1.5 font-medium">
+                {rangeCacheNotice.tone === 'err' ? (
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>{rangeCacheNotice.text}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setRangeCacheNotice(null)}
+                aria-label={t('إغلاق الإشعار', 'Dismiss notice')}
+                className="min-w-[40px] min-h-[40px] rounded-lg flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
 
           {/* Mushaf Matrix Strip when in Page / Face mode */}
           {scopeMode === 'mushaf-page' && activePageSpan && (
@@ -1669,12 +2003,13 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                       <button
                         key={cs.surahNumber}
                         type="button"
+                        aria-pressed={isCurrent}
                         onClick={() => {
                           if (!isCurrent) {
                             handleSelectMushafPage(activePageSpan.pageNumber, cs.surahNumber);
                           }
                         }}
-                        className={`px-2 py-0.5 rounded-md border transition-colors cursor-pointer ${
+                        className={`min-h-[40px] px-2.5 py-1 rounded-lg border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                           isCurrent
                             ? 'bg-[#D9B45A]/20 border-[#D9B45A] text-[#8A6418] dark:text-[#D9B45A] font-bold'
                             : 'bg-[#FBF7EE] dark:bg-slate-900 border-[#D9B45A]/25 dark:border-slate-700 text-[#4B4539] dark:text-slate-300 hover:border-[#D9B45A] hover:text-[#1B1A17] dark:hover:text-white'
@@ -1722,6 +2057,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                   <button
                     key={a.numberInSurah}
                     type="button"
+                    aria-pressed={isSelected}
                     disabled={isDisabledInDueMode}
                     onClick={() => {
                       if (activeIdx !== -1) selectAyahIndex(activeIdx);
@@ -1738,7 +2074,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                           )
                         : t(`الآية ${a.numberInSurah}: جديدة`, `Ayah ${a.numberInSurah}: New`)
                     }
-                    className={`min-w-[30px] h-7 px-1.5 rounded-lg border text-[11px] tabular-nums transition-all cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed ${pillStyle}`}
+                    className={`min-w-[40px] min-h-[40px] px-2 rounded-lg border text-xs tabular-nums transition-all cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${pillStyle}`}
                   >
                     {formatLocalizedDigits(a.numberInSurah, lang)}
                   </button>
@@ -1749,7 +2085,12 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
         </div>
 
         {studyTab === 'recite' ? (
-          <>
+          <div
+            role="tabpanel"
+            id="hifz-study-panel-recite"
+            aria-labelledby="hifz-study-tab-recite"
+            className="flex-1 flex flex-col"
+          >
             {/* Hiding Patterns & Study Helpers Toolbar */}
             <div className="p-3 sm:px-5 bg-white/80 dark:bg-slate-950/60 border-b border-[#D9B45A]/20 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2.5 text-xs">
               <div className="flex flex-wrap items-center gap-1.5">
@@ -1767,13 +2108,14 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                   <button
                     key={p.id}
                     type="button"
+                    aria-pressed={hidePattern === p.id}
                     onClick={() => {
                       setHidePattern(p.id);
                       setRevealedWordIndices(new Set());
                       setPageRevealedMap({});
                       setVoiceInterimMap({});
                     }}
-                    className={`min-h-[34px] py-1 px-2.5 rounded-lg font-medium transition-all cursor-pointer ${
+                    className={`min-h-[40px] py-1.5 px-3 rounded-lg font-medium transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                       hidePattern === p.id
                         ? 'bg-[#D9B45A] text-[#10161f] font-bold shadow-sm'
                         : 'bg-[#FBF7EE] dark:bg-slate-900 border border-[#D9B45A]/25 dark:border-slate-800 text-[#4B4539] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
@@ -1789,11 +2131,12 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                   <div className="flex bg-[#FBF7EE] dark:bg-slate-900 p-0.5 rounded-lg border border-[#D9B45A]/25 dark:border-slate-800">
                     <button
                       type="button"
+                      aria-pressed={reciteViewMode === 'single-ayah'}
                       onClick={() => {
                         if (isVoiceChecking) stopVoiceCheck(true);
                         setReciteViewMode('single-ayah');
                       }}
-                      className={`min-h-[30px] px-2 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                      className={`min-h-[40px] px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                         reciteViewMode === 'single-ayah'
                           ? 'bg-[#1F3A6E] text-[#F6EFDD] border border-[#648CD4]/45'
                           : 'text-[#6B6251] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
@@ -1803,11 +2146,12 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                     </button>
                     <button
                       type="button"
+                      aria-pressed={reciteViewMode === 'full-page'}
                       onClick={() => {
                         if (isVoiceChecking) stopVoiceCheck(true);
                         setReciteViewMode('full-page');
                       }}
-                      className={`min-h-[30px] px-2 py-1 rounded-md text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                      className={`min-h-[40px] px-2.5 py-1 rounded-md text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                         reciteViewMode === 'full-page'
                           ? 'bg-[#1F3A6E] text-[#F6EFDD] border border-[#648CD4]/45'
                           : 'text-[#6B6251] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
@@ -1827,7 +2171,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                     'اكشف الكلمة المخفية التالية تدريجياً (اختصار: مسافة)',
                     'Reveal next hidden word (Shortcut: Space)'
                   )}
-                  className="min-h-[34px] flex items-center gap-1 py-1 px-2.5 rounded-lg bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/45 text-[#F6EFDD] disabled:opacity-40 transition-colors cursor-pointer"
+                  className="min-h-[40px] flex items-center gap-1.5 py-1.5 px-3 rounded-lg bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/45 text-[#F6EFDD] disabled:opacity-40 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <Lightbulb className="w-3.5 h-3.5 text-[#D9B45A]" />
                   <span>{t('تلميح كلمة', 'Word Hint')}</span>
@@ -1837,7 +2181,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                   type="button"
                   onClick={revealAll}
                   disabled={!currentAyah}
-                  className="min-h-[34px] flex items-center gap-1 py-1 px-2.5 rounded-lg bg-[#FBF7EE] dark:bg-slate-900 hover:bg-[#F3E9D2] dark:hover:bg-slate-800 border border-[#D9B45A]/25 dark:border-slate-800 text-[#1B1A17] dark:text-slate-200 disabled:opacity-40 transition-colors cursor-pointer"
+                  className="min-h-[40px] flex items-center gap-1.5 py-1.5 px-3 rounded-lg bg-[#FBF7EE] dark:bg-slate-900 hover:bg-[#F3E9D2] dark:hover:bg-slate-800 border border-[#D9B45A]/25 dark:border-slate-800 text-[#1B1A17] dark:text-slate-200 disabled:opacity-40 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <Eye className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                   <span>{t('كشف الكل', 'Show All')}</span>
@@ -1847,7 +2191,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                   type="button"
                   onClick={hideAll}
                   disabled={!currentAyah}
-                  className="min-h-[34px] flex items-center gap-1 py-1 px-2.5 rounded-lg bg-[#FBF7EE] dark:bg-slate-900 hover:bg-[#F3E9D2] dark:hover:bg-slate-800 border border-[#D9B45A]/25 dark:border-slate-800 text-[#1B1A17] dark:text-slate-200 disabled:opacity-40 transition-colors cursor-pointer"
+                  className="min-h-[40px] flex items-center gap-1.5 py-1.5 px-3 rounded-lg bg-[#FBF7EE] dark:bg-slate-900 hover:bg-[#F3E9D2] dark:hover:bg-slate-800 border border-[#D9B45A]/25 dark:border-slate-800 text-[#1B1A17] dark:text-slate-200 disabled:opacity-40 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <EyeOff className="w-3.5 h-3.5 text-[#8A6418] dark:text-amber-400" />
                   <span>{t('حجب', 'Hide')}</span>
@@ -1855,6 +2199,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
 
                 <button
                   type="button"
+                  aria-pressed={onlyDueFilter}
                   onClick={() => {
                     clearPendingAdvanceTimers();
                     if (isPlayingAudio) onPauseAudio?.();
@@ -1863,7 +2208,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                     setRevealedWordIndices(new Set());
                     setPageRevealedMap({});
                   }}
-                  className={`min-h-[34px] flex items-center gap-1.5 py-1 px-2.5 rounded-lg border transition-colors cursor-pointer ${
+                  className={`min-h-[40px] flex items-center gap-1.5 py-1.5 px-3 rounded-lg border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                     onlyDueFilter
                       ? 'bg-[#D9B45A]/25 border-[#D9B45A] text-[#8A6418] dark:text-amber-300 font-bold'
                       : 'bg-[#FBF7EE] dark:bg-slate-900 border-[#D9B45A]/25 dark:border-slate-800 text-[#4B4539] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
@@ -1877,9 +2222,10 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
 
                 <button
                   type="button"
+                  aria-pressed={showTafsirAnchor}
                   onClick={() => setShowTafsirAnchor((v) => !v)}
                   disabled={!currentAyah}
-                  className={`min-h-[34px] flex items-center gap-1 py-1 px-2.5 rounded-lg border transition-colors cursor-pointer ${
+                  className={`min-h-[40px] flex items-center gap-1.5 py-1.5 px-3 rounded-lg border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                     showTafsirAnchor
                       ? 'bg-[#1F3A6E] border-[#648CD4]/50 text-[#F6EFDD] font-bold'
                       : 'bg-[#FBF7EE] dark:bg-slate-900 border-[#D9B45A]/25 dark:border-slate-800 text-[#4B4539] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
@@ -1916,7 +2262,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                       setOnlyDueFilter(false);
                       setCurrentIdx(0);
                     }}
-                    className="min-h-[40px] px-4 py-2 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/50 text-[#F6EFDD] text-xs font-bold cursor-pointer"
+                    className="min-h-[40px] px-4 py-2 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/50 text-[#F6EFDD] text-xs font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     {t(
                       `عرض كل آيات المقطع (${toArabicIndic(rangeAyahs.length)})`,
@@ -1932,7 +2278,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                       aria-label={t('اختيار رقم الآية', 'Select Ayah number')}
                       value={safeIdx}
                       onChange={(e) => selectAyahIndex(Number(e.target.value))}
-                      className="min-h-[34px] bg-white dark:bg-[#0d121a] border border-[#D9B45A]/45 dark:border-[#D9B45A]/35 rounded-lg px-2.5 py-1 text-[#8A6418] dark:text-[#D9B45A] font-bold outline-none cursor-pointer hover:border-[#D9B45A]"
+                      className="min-h-[40px] bg-white dark:bg-[#0d121a] border border-[#D9B45A]/45 dark:border-[#D9B45A]/35 rounded-lg px-2.5 py-1 text-[#8A6418] dark:text-[#D9B45A] font-bold outline-none cursor-pointer hover:border-[#D9B45A] focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       {activeAyahList.map((a, idx) => (
                         <option key={a.numberInSurah} value={idx} className="bg-white text-[#1B1A17] dark:bg-slate-900 dark:text-[#F6EFDD]">
@@ -2023,7 +2369,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                                       }
                                       toggleRevealPageWord(pageAyah.numberInSurah, wIdx);
                                     }}
-                                    className={`transition-all duration-150 rounded-md px-1.5 py-0.5 relative group cursor-pointer ${
+                                    className={`transition-all duration-150 rounded-md px-1.5 py-0.5 relative group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                                       hidden
                                         ? 'bg-white/85 dark:bg-slate-950/90 border border-[#D9B45A]/45 dark:border-[#D9B45A]/30 text-transparent hover:border-[#8A6418] dark:hover:border-[#D9B45A] min-w-[2.6rem]'
                                         : isFocusedAyah
@@ -2058,7 +2404,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                                 type="button"
                                 onClick={() => selectAyahIndex(ayahPos)}
                                 title={t(`تركيز الآية ${pageAyah.numberInSurah}`, `Focus Ayah ${pageAyah.numberInSurah}`)}
-                                className={`inline-flex items-center justify-center px-1.5 py-0.5 rounded-lg font-sans text-sm font-bold tabular-nums transition-colors cursor-pointer ${
+                                className={`inline-flex items-center justify-center px-1.5 py-0.5 rounded-lg font-sans text-sm font-bold tabular-nums transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                                   isFocusedAyah
                                     ? 'bg-[#D9B45A] text-[#10161f]'
                                     : ayahRec?.status === 'mastered'
@@ -2102,7 +2448,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                             key={`${currentAyah.numberInSurah}-${idx}`}
                             type="button"
                             onClick={() => toggleRevealWord(idx)}
-                            className={`transition-all duration-150 rounded-lg px-2.5 py-0.5 relative group cursor-pointer ${
+                            className={`transition-all duration-150 rounded-lg px-2.5 py-0.5 relative group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                               hidden
                                 ? 'bg-white dark:bg-[#0d121a]/90 border border-[#D9B45A]/50 dark:border-[#D9B45A]/35 text-transparent hover:border-[#8A6418] dark:hover:border-[#D9B45A] shadow-inner min-w-[3.4rem]'
                                 : 'hover:bg-[#1F3A6E]/10 dark:hover:bg-[#1F3A6E]/35 border border-transparent'
@@ -2154,7 +2500,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                       <button
                         type="button"
                         onClick={handleToggleVoiceCheck}
-                        className={`min-h-[36px] flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border font-bold transition-colors cursor-pointer ${
+                        className={`min-h-[42px] flex items-center gap-1.5 px-3.5 py-2 rounded-xl border font-bold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                           isVoiceChecking
                             ? 'bg-emerald-600/20 dark:bg-emerald-600/25 border-emerald-500 dark:border-emerald-400 text-emerald-800 dark:text-emerald-200'
                             : 'bg-[#1F3A6E] hover:bg-[#2E5499] border-[#648CD4]/55 text-[#F6EFDD]'
@@ -2178,7 +2524,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                       <button
                         type="button"
                         onClick={handleToggleSelfRecording}
-                        className={`min-h-[36px] flex items-center gap-1.5 px-3 py-1.5 rounded-xl border font-semibold transition-colors cursor-pointer ${
+                        className={`min-h-[42px] flex items-center gap-1.5 px-3.5 py-2 rounded-xl border font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                           isRecording
                             ? 'bg-rose-500/15 dark:bg-rose-500/20 border-rose-500 text-rose-700 dark:text-rose-200'
                             : 'bg-white dark:bg-[#0d121a] border-[#D9B45A]/30 dark:border-slate-700/80 text-[#1B1A17] dark:text-slate-200 hover:border-[#D9B45A]'
@@ -2209,7 +2555,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                         <button
                           type="button"
                           onClick={handleTogglePlaySelfRecording}
-                          className="min-h-[36px] flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-600/20 border border-emerald-400 dark:border-emerald-500/45 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-600/30 font-semibold cursor-pointer"
+                          className="min-h-[42px] flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-600/20 border border-emerald-400 dark:border-emerald-500/45 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-600/30 font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                         >
                           {isPlayingSelfRec ? (
                             <>
@@ -2313,7 +2659,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                               <button
                                 type="button"
                                 onClick={revealVoiceExpectedHint}
-                                className="px-2.5 py-1 rounded-lg bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/45 text-[#F6EFDD] font-bold cursor-pointer"
+                                className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/45 text-[#F6EFDD] font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                               >
                                 {t('افتح لي الكلمة التالية', 'Reveal Next Word')}
                               </button>
@@ -2325,7 +2671,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setAyahMastery('mastered')}
-                                className="min-h-[32px] px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                                className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                               >
                                 <CheckCircle2 className="w-3.5 h-3.5" />
                                 <span>{t('اعتماد «متقن» والانتقال للتالية', 'Mark Mastered & Next')}</span>
@@ -2365,7 +2711,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                         onPlayAyah(currentAyah.numberInSurah);
                       }
                     }}
-                    className={`min-h-[40px] py-2 px-3.5 rounded-xl transition-colors flex items-center gap-1.5 text-xs font-bold cursor-pointer border disabled:opacity-40 ${
+                    className={`min-h-[40px] py-2 px-3.5 rounded-xl transition-colors flex items-center gap-1.5 text-xs font-bold cursor-pointer border disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                       isCurrentAyahPlaying
                         ? 'bg-[#D9B45A] border-[#8A6418] text-[#10161f]'
                         : 'bg-[#1F3A6E] border-[#648CD4]/50 text-[#F6EFDD] hover:bg-[#2E5499]'
@@ -2396,7 +2742,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                       if (currentAyah) onPlayAyah(currentAyah.numberInSurah);
                     }}
                     title={t('إعادة تشغيل الآية من البداية', 'Replay Ayah from start')}
-                    className="min-h-[40px] py-2 px-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-[#FBF7EE] dark:hover:bg-slate-800 border border-[#D9B45A]/30 dark:border-slate-800 text-[#1B1A17] dark:text-slate-200 transition-colors flex items-center gap-1 text-xs font-medium cursor-pointer disabled:opacity-40"
+                    className="min-h-[40px] py-2 px-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-[#FBF7EE] dark:hover:bg-slate-800 border border-[#D9B45A]/30 dark:border-slate-800 text-[#1B1A17] dark:text-slate-200 transition-colors flex items-center gap-1 text-xs font-medium cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     <RotateCcw className="w-3.5 h-3.5 text-[#8A6418] dark:text-[#D9B45A]" />
                     <span>{t('إعادة', 'Replay')}</span>
@@ -2420,6 +2766,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                         <button
                           key={String(opt.value)}
                           type="button"
+                          aria-pressed={selected}
                           onClick={() => {
                             setRepeatTarget(opt.value);
                             if (opt.value === 'loop' && rangePlaybackMode !== 'single') {
@@ -2427,7 +2774,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                               setRangePlaybackMode('single');
                             }
                           }}
-                          className={`min-h-[30px] px-2 py-1 rounded-lg font-bold transition-colors cursor-pointer ${
+                          className={`min-h-[40px] min-w-[40px] px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                             selected
                               ? 'bg-[#D9B45A] text-[#10161f]'
                               : 'text-[#4B4539] dark:text-slate-300 hover:bg-[#F3E9D2] dark:hover:bg-slate-800 hover:text-[#1B1A17] dark:hover:text-white'
@@ -2460,7 +2807,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                         'التبديل بين آية واحدة أو تلاوة مقطع الحفظ كاملاً تلقائياً',
                         'Switch between single Ayah or auto-reciting the full range'
                       )}
-                      className={`min-h-[30px] flex items-center gap-1 px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer ${
+                      className={`min-h-[40px] flex items-center gap-1 px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                         rangePlaybackMode !== 'single'
                           ? 'bg-[#1F3A6E] text-[#F6EFDD]'
                           : 'text-[#4B4539] dark:text-slate-300 hover:bg-[#F3E9D2] dark:hover:bg-slate-800'
@@ -2479,12 +2826,13 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                     {rangePlaybackMode !== 'single' && (
                       <button
                         type="button"
+                        aria-pressed={pauseForRepeatSec === 3}
                         onClick={() => setPauseForRepeatSec((s) => (s === 0 ? 3 : 0))}
                         title={t(
                           'إضافة وقفة ٣ ثوانٍ بعد كل آية للترديد خلف القارئ',
                           'Add a 3-second pause after each Ayah to repeat along'
                         )}
-                        className={`min-h-[30px] flex items-center gap-1 px-2 py-1 rounded-lg font-semibold transition-colors cursor-pointer ${
+                        className={`min-h-[40px] flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                           pauseForRepeatSec === 3
                             ? 'bg-[#D9B45A]/25 text-[#8A6418] dark:text-amber-300 border border-[#D9B45A]'
                             : 'text-[#6B6251] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-slate-200'
@@ -2509,7 +2857,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                     disabled={!currentAyah || safeIdx === 0}
                     title={t('الآية السابقة', 'Previous Ayah')}
                     aria-label={t('الآية السابقة', 'Previous Ayah')}
-                    className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl bg-white dark:bg-slate-900 border border-[#D9B45A]/30 dark:border-slate-800 text-[#1B1A17] dark:text-slate-200 disabled:opacity-35 hover:bg-[#FBF7EE] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                    className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl bg-white dark:bg-slate-900 border border-[#D9B45A]/30 dark:border-slate-800 text-[#1B1A17] dark:text-slate-200 disabled:opacity-35 hover:bg-[#FBF7EE] dark:hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     {isEnglish ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
                   </button>
@@ -2519,7 +2867,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                     disabled={!currentAyah || safeIdx >= activeAyahList.length - 1}
                     title={t('الآية التالية', 'Next Ayah')}
                     aria-label={t('الآية التالية', 'Next Ayah')}
-                    className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl bg-white dark:bg-slate-900 border border-[#D9B45A]/30 dark:border-slate-800 text-[#1B1A17] dark:text-slate-200 disabled:opacity-35 hover:bg-[#FBF7EE] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                    className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl bg-white dark:bg-slate-900 border border-[#D9B45A]/30 dark:border-slate-800 text-[#1B1A17] dark:text-slate-200 disabled:opacity-35 hover:bg-[#FBF7EE] dark:hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     {isEnglish ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
                   </button>
@@ -2540,7 +2888,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                       <button
                         type="button"
                         onClick={clearPendingAdvanceTimers}
-                        className="text-[#4B4539] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white underline cursor-pointer"
+                        className="min-h-[40px] px-2.5 rounded-lg text-[#4B4539] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
                         {t('إلغاء الانتقال', 'Cancel auto-advance')}
                       </button>
@@ -2572,21 +2920,21 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                     <button
                       type="button"
                       onClick={() => setAyahMastery('needs-review')}
-                      className="min-h-[36px] py-1.5 px-3 rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-300 dark:border-rose-500/40 text-rose-800 dark:text-rose-200 hover:bg-rose-100 dark:hover:bg-rose-500/25 font-semibold transition-colors cursor-pointer"
+                      className="min-h-[40px] py-1.5 px-3 rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-300 dark:border-rose-500/40 text-rose-800 dark:text-rose-200 hover:bg-rose-100 dark:hover:bg-rose-500/25 font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       {t('تثبيت (غداً)', 'Review (Tomorrow)')}
                     </button>
                     <button
                       type="button"
                       onClick={() => setAyahMastery('good')}
-                      className="min-h-[36px] py-1.5 px-3 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-500/40 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-500/25 font-semibold transition-colors cursor-pointer"
+                      className="min-h-[40px] py-1.5 px-3 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-500/40 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-500/25 font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       {t('جيد (مضاعف)', 'Good (Spaced)')}
                     </button>
                     <button
                       type="button"
                       onClick={() => setAyahMastery('mastered')}
-                      className="min-h-[36px] py-1.5 px-3 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-400 dark:border-emerald-500/45 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 font-semibold transition-colors flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[40px] py-1.5 px-3 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-400 dark:border-emerald-500/45 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 font-semibold transition-colors flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       <span>{t('متقن (متباعد)', 'Mastered (Long)')}</span>
@@ -2600,7 +2948,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                           'اعتماد جميع آيات هذا الوجه كمتقنة وجدولتها في المراجعة المتباعدة',
                           'Mark all Ayahs on this page as mastered in spaced repetition'
                         )}
-                        className="min-h-[36px] py-1.5 px-3 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#D9B45A]/45 text-[#F6EFDD] font-bold transition-colors flex items-center gap-1.5 cursor-pointer"
+                        className="min-h-[40px] py-1.5 px-3 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#D9B45A]/45 text-[#F6EFDD] font-bold transition-colors flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
                         <Award className="w-3.5 h-3.5 text-[#D9B45A]" />
                         <span>{t('إتقان الوجه كاملاً', 'Master Entire Page')}</span>
@@ -2617,37 +2965,78 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                 </div>
               )}
             </div>
-          </>
+          </div>
         ) : (
           /* Quiz Mode: Next Ayah Linking OR Fill Missing Word */
-          <div className="p-5 sm:p-6 flex-1 overflow-y-auto space-y-5 bg-[#FBF7EE] dark:bg-[radial-gradient(ellipse_at_top,_rgba(31,58,110,0.18),_rgba(13,18,26,0.96))]">
+          <div
+            role="tabpanel"
+            id="hifz-study-panel-linking-quiz"
+            aria-labelledby="hifz-study-tab-linking-quiz"
+            className="p-5 sm:p-6 flex-1 overflow-y-auto space-y-5 bg-[#FBF7EE] dark:bg-[radial-gradient(ellipse_at_top,_rgba(31,58,110,0.18),_rgba(13,18,26,0.96))]"
+          >
             {/* Sub-mode Toggle */}
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex bg-white dark:bg-slate-950 p-1 rounded-xl border border-[#D9B45A]/30 dark:border-slate-800 text-xs">
-                <button
-                  type="button"
-                  disabled={baseLinkingPrompts.length === 0}
-                  onClick={() => handleSwitchQuizMode('next-ayah')}
-                  className={`min-h-[34px] py-1 px-3 rounded-lg font-bold transition-colors disabled:opacity-40 cursor-pointer ${
-                    quizMode === 'next-ayah'
-                      ? 'bg-[#D9B45A] text-[#10161f]'
-                      : 'text-[#4B4539] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
-                  }`}
-                >
-                  {t('ربط أوائل الآيات', 'Next Ayah Linking')}
-                </button>
-                <button
-                  type="button"
-                  disabled={baseFillBlankPrompts.length === 0}
-                  onClick={() => handleSwitchQuizMode('fill-blank')}
-                  className={`min-h-[34px] py-1 px-3 rounded-lg font-bold transition-colors disabled:opacity-40 cursor-pointer ${
-                    quizMode === 'fill-blank'
-                      ? 'bg-[#D9B45A] text-[#10161f]'
-                      : 'text-[#4B4539] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
-                  }`}
-                >
-                  {t('إكمال الكلمة الناقصة', 'Fill Missing Word')}
-                </button>
+              <div
+                role="tablist"
+                aria-label={t('نوع اختبار التثبيت', 'Retention quiz type')}
+                className="flex bg-white dark:bg-slate-950 p-1 rounded-xl border border-[#D9B45A]/30 dark:border-slate-800 text-xs"
+              >
+                {(
+                  [
+                    {
+                      id: 'next-ayah' as const,
+                      label: t('ربط أوائل الآيات', 'Next Ayah Linking'),
+                      disabled: baseLinkingPrompts.length === 0,
+                    },
+                    {
+                      id: 'fill-blank' as const,
+                      label: t('إكمال الكلمة الناقصة', 'Fill Missing Word'),
+                      disabled: baseFillBlankPrompts.length === 0,
+                    },
+                  ]
+                ).map((qTab, _idx, arr) => {
+                  const isSelected = quizMode === qTab.id;
+                  const enabledQuizTabs = arr.filter((item) => !item.disabled).map((item) => item.id);
+                  return (
+                    <button
+                      key={qTab.id}
+                      id={`hifz-quiz-tab-${qTab.id}`}
+                      ref={(el) => {
+                        quizTabRefs.current[qTab.id] = el;
+                      }}
+                      type="button"
+                      role="tab"
+                      aria-selected={isSelected}
+                      aria-controls="hifz-quiz-panel"
+                      tabIndex={isSelected ? 0 : -1}
+                      disabled={qTab.disabled}
+                      onClick={() => handleSwitchQuizMode(qTab.id)}
+                      onKeyDown={(e) => {
+                        const curPos = enabledQuizTabs.indexOf(qTab.id);
+                        if (curPos === -1) return;
+                        if (
+                          handleTabListKeyNavigation(
+                            curPos,
+                            e.key,
+                            enabledQuizTabs,
+                            !isEnglish,
+                            handleSwitchQuizMode,
+                            quizTabRefs.current
+                          )
+                        ) {
+                          e.preventDefault();
+                        }
+                      }}
+                      className={`min-h-[40px] py-1.5 px-3 rounded-lg font-bold transition-colors disabled:opacity-40 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                        isSelected
+                          ? 'bg-[#D9B45A] text-[#10161f]'
+                          : 'text-[#4B4539] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
+                      }`}
+                    >
+                      {qTab.label}
+                    </button>
+                  );
+                })}
               </div>
 
               <span className="text-xs text-[#8A6418] dark:text-[#D9B45A] font-bold tabular-nums">
@@ -2656,6 +3045,11 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
               </span>
             </div>
 
+            <div
+              role="tabpanel"
+              id="hifz-quiz-panel"
+              aria-labelledby={`hifz-quiz-tab-${quizMode}`}
+            >
             {quizFinished ? (
               <div className="max-w-lg mx-auto my-6 p-6 rounded-2xl bg-white dark:bg-[#0d121a] border border-[#D9B45A]/45 dark:border-[#D9B45A]/35 text-center space-y-4">
                 <div className="w-14 h-14 rounded-2xl bg-[#1F3A6E] dark:bg-[#1F3A6E]/55 border border-[#D9B45A]/45 text-[#D9B45A] flex items-center justify-center mx-auto">
@@ -2699,7 +3093,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                     <button
                       type="button"
                       onClick={() => handleRestartQuiz(true)}
-                      className="min-h-[40px] px-4 py-2 rounded-xl bg-amber-100 dark:bg-amber-500/20 hover:bg-amber-200 dark:hover:bg-amber-500/30 border border-amber-400 dark:border-amber-500/45 text-amber-950 dark:text-amber-200 text-xs font-bold cursor-pointer"
+                      className="min-h-[40px] px-4 py-2 rounded-xl bg-amber-100 dark:bg-amber-500/20 hover:bg-amber-200 dark:hover:bg-amber-500/30 border border-amber-400 dark:border-amber-500/45 text-amber-950 dark:text-amber-200 text-xs font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       {t(
                         `مراجعة الأخطاء فقط (${toArabicIndic(missedQuizIds.length)})`,
@@ -2710,9 +3104,26 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                   <button
                     type="button"
                     onClick={() => handleRestartQuiz(false)}
-                    className="min-h-[40px] px-5 py-2 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/50 text-[#F6EFDD] text-xs font-bold cursor-pointer"
+                    className="min-h-[40px] px-5 py-2 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/50 text-[#F6EFDD] text-xs font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     {t('اختبار جديد في النطاق', 'New Quiz in Range')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopySessionSummary()}
+                    className="min-h-[40px] px-4 py-2 rounded-xl bg-[#F6EFDD] hover:bg-[#EFE6D1] dark:bg-slate-900 dark:hover:bg-slate-800 border border-[#D9B45A]/35 dark:border-slate-700 text-[#1B1A17] dark:text-[#F6EFDD] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                  >
+                    {copiedSessionSummary ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        <span>{t('تم نسخ الملخص', 'Summary Copied')}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5 text-[#8A6418] dark:text-[#D9B45A]" />
+                        <span>{t('نسخ النتيجة', 'Copy Result')}</span>
+                      </>
+                    )}
                   </button>
                 </div>
               </div>
@@ -2793,7 +3204,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                               activeQuizItem.answerAyah.numberInSurah
                             )
                           }
-                          className={`w-full p-4 rounded-xl border text-right font-quran text-xl leading-relaxed transition-all cursor-pointer flex items-center justify-between gap-3 ${style}`}
+                          className={`w-full p-4 rounded-xl border text-right font-quran text-xl leading-relaxed transition-all cursor-pointer flex items-center justify-between gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${style}`}
                         >
                           <span>{sanitizeAyahText(opt.text, surahNumber, opt.numberInSurah)}</span>
                           {isAnswered && (
@@ -2833,7 +3244,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                               activeQuizItem.ayah.numberInSurah
                             )
                           }
-                          className={`p-4 rounded-xl border text-center font-quran text-2xl transition-all cursor-pointer ${style}`}
+                          className={`p-4 rounded-xl border text-center font-quran text-2xl transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${style}`}
                         >
                           {wordOpt}
                         </button>
@@ -2866,7 +3277,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                     type="button"
                     disabled={selectedQuizAnswer === null}
                     onClick={handleAdvanceQuiz}
-                    className="min-h-[40px] py-2 px-5 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/50 text-[#F6EFDD] text-xs font-bold disabled:opacity-40 cursor-pointer"
+                    className="min-h-[40px] py-2 px-5 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/50 text-[#F6EFDD] text-xs font-bold disabled:opacity-40 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     {quizIndex + 1 < activeQuizPrompts.length
                       ? t('السؤال التالي', 'Next Question')
@@ -2882,6 +3293,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                 )}
               </div>
             )}
+            </div>
           </div>
         )}
       </div>

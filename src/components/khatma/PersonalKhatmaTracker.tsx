@@ -111,7 +111,7 @@ export const PersonalKhatmaTracker: React.FC<PersonalKhatmaTrackerProps> = ({
           <button
             type="button"
             onClick={onOpenPlanner}
-            className="min-h-[46px] px-7 py-3 rounded-xl bg-[#D9B45A] hover:bg-[#e5c470] text-[#1B1A17] text-sm font-bold shadow-lg transition-colors inline-flex items-center gap-2 cursor-pointer"
+            className="min-h-[46px] px-7 py-3 rounded-xl bg-[#D9B45A] hover:bg-[#e5c470] text-[#1B1A17] text-sm font-bold shadow-lg transition-colors inline-flex items-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
           >
             <Plus className="w-4 h-4" />
             <span>{t('إعداد خطة ختمتي الفردية', 'Setup Personal Khatma Plan')}</span>
@@ -269,7 +269,7 @@ export const PersonalKhatmaTracker: React.FC<PersonalKhatmaTrackerProps> = ({
           <button
             type="button"
             onClick={onOpenPlanner}
-            className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+            className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
           >
             <Edit2 className="w-3.5 h-3.5" />
             <span>{t('تعديل الخطة', 'Edit Plan')}</span>
@@ -280,14 +280,14 @@ export const PersonalKhatmaTracker: React.FC<PersonalKhatmaTrackerProps> = ({
               <button
                 type="button"
                 onClick={handleResetPlan}
-                className="min-h-[40px] px-3 py-2 rounded-xl bg-rose-700 hover:bg-rose-600 text-white text-xs font-semibold transition-colors cursor-pointer"
+                className="min-h-[40px] px-3 py-2 rounded-xl bg-rose-700 hover:bg-rose-600 text-white text-xs font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {t('تأكيد الإلغاء', 'Confirm Reset')}
               </button>
               <button
                 type="button"
                 onClick={() => setConfirmReset(false)}
-                className="min-h-[40px] px-3 py-2 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-800 dark:hover:bg-slate-700 text-[#1B1A17] dark:text-slate-200 text-xs transition-colors cursor-pointer"
+                className="min-h-[40px] px-3 py-2 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-800 dark:hover:bg-slate-700 text-[#1B1A17] dark:text-slate-200 text-xs transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {t('تراجع', 'Cancel')}
               </button>
@@ -296,7 +296,7 @@ export const PersonalKhatmaTracker: React.FC<PersonalKhatmaTrackerProps> = ({
             <button
               type="button"
               onClick={() => setConfirmReset(true)}
-              className="min-h-[40px] px-3 py-2 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-900 dark:hover:bg-slate-800 border border-[#8A6418]/25 dark:border-slate-700 text-[#5C5549] dark:text-slate-300 text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              className="min-h-[40px] px-3 py-2 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-900 dark:hover:bg-slate-800 border border-[#8A6418]/25 dark:border-slate-700 text-[#5C5549] dark:text-slate-300 text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>{t('إنهاء الخطة', 'Reset Plan')}</span>
@@ -336,7 +336,7 @@ export const PersonalKhatmaTracker: React.FC<PersonalKhatmaTrackerProps> = ({
               setPlan(updated);
               flashFeedback(t('تم بدء دورة جديدة للخطة بحمد الله', 'Started a new Khatma cycle, Alhamdulillah'));
             }}
-            className="min-h-[42px] px-5 py-2 rounded-xl bg-[#D9B45A] hover:bg-[#e5c470] text-[#1B1A17] text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+            className="min-h-[42px] px-5 py-2 rounded-xl bg-[#D9B45A] hover:bg-[#e5c470] text-[#1B1A17] text-xs font-bold transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
           >
             {t('بدء دورة جديدة', 'Start New Cycle')}
           </button>
@@ -367,14 +367,14 @@ export const PersonalKhatmaTracker: React.FC<PersonalKhatmaTrackerProps> = ({
             <button
               type="button"
               onClick={handleSpreadGentleCatchUp}
-              className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+              className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               {t('توزيع على الأيام المتبقية', 'Spread Across Remaining Days')}
             </button>
             <button
               type="button"
               onClick={handleExtendDeadline}
-              className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#FBF7EE] hover:bg-white dark:bg-slate-900 dark:hover:bg-slate-800 border border-[#8A6418]/25 dark:border-slate-700 text-[#1B1A17] dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5"
+              className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#FBF7EE] hover:bg-white dark:bg-slate-900 dark:hover:bg-slate-800 border border-[#8A6418]/25 dark:border-slate-700 text-[#1B1A17] dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               <Calendar className="w-3.5 h-3.5 text-[#8A6418] dark:text-[#D9B45A]" />
               <span>
@@ -473,7 +473,7 @@ export const PersonalKhatmaTracker: React.FC<PersonalKhatmaTrackerProps> = ({
                       type="button"
                       onClick={() => handleTogglePrayerSlot(idx)}
                       aria-pressed={done}
-                      className={`min-h-[56px] p-2.5 rounded-xl border text-center transition-colors flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+                      className={`min-h-[56px] p-2.5 rounded-xl border text-center transition-colors flex flex-col items-center justify-center gap-0.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                         done
                           ? 'bg-[#1F3A6E] dark:bg-[#1f3a6e]/70 border-[#D9B45A] text-[#F6EFDD]'
                           : 'bg-[#EFE6D1] dark:bg-slate-950/80 border-[#8A6418]/20 dark:border-slate-800 text-[#1B1A17] dark:text-slate-300 hover:border-[#8A6418]/45 dark:hover:border-slate-700'
@@ -501,28 +501,28 @@ export const PersonalKhatmaTracker: React.FC<PersonalKhatmaTrackerProps> = ({
                 <button
                   type="button"
                   onClick={() => handleAdjustPages(1)}
-                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-950 dark:hover:bg-slate-900 border border-[#8A6418]/25 dark:border-slate-800 text-xs font-semibold text-[#1B1A17] dark:text-[#F6EFDD] tabular-nums transition-colors cursor-pointer"
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-950 dark:hover:bg-slate-900 border border-[#8A6418]/25 dark:border-slate-800 text-xs font-semibold text-[#1B1A17] dark:text-[#F6EFDD] tabular-nums transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   {t('+١ صفحة', '+1 Page')}
                 </button>
                 <button
                   type="button"
                   onClick={() => handleAdjustPages(5)}
-                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-950 dark:hover:bg-slate-900 border border-[#8A6418]/25 dark:border-slate-800 text-xs font-semibold text-[#1B1A17] dark:text-[#F6EFDD] tabular-nums transition-colors cursor-pointer"
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-950 dark:hover:bg-slate-900 border border-[#8A6418]/25 dark:border-slate-800 text-xs font-semibold text-[#1B1A17] dark:text-[#F6EFDD] tabular-nums transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   {t('+٥ صفحات', '+5 Pages')}
                 </button>
                 <button
                   type="button"
                   onClick={() => handleAdjustPages(10)}
-                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-950 dark:hover:bg-slate-900 border border-[#8A6418]/25 dark:border-slate-800 text-xs font-semibold text-[#1B1A17] dark:text-[#F6EFDD] tabular-nums transition-colors cursor-pointer"
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-950 dark:hover:bg-slate-900 border border-[#8A6418]/25 dark:border-slate-800 text-xs font-semibold text-[#1B1A17] dark:text-[#F6EFDD] tabular-nums transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   {t('+١٠ صفحات', '+10 Pages')}
                 </button>
                 <button
                   type="button"
                   onClick={() => handleAdjustPages(20)}
-                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-950 dark:hover:bg-slate-900 border border-[#8A6418]/25 dark:border-slate-800 text-xs font-semibold text-[#8A6418] dark:text-[#D9B45A] tabular-nums transition-colors cursor-pointer"
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-950 dark:hover:bg-slate-900 border border-[#8A6418]/25 dark:border-slate-800 text-xs font-semibold text-[#8A6418] dark:text-[#D9B45A] tabular-nums transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   {t('+جزء (٢٠ ص)', '+1 Juz (20p)')}
                 </button>
@@ -531,7 +531,7 @@ export const PersonalKhatmaTracker: React.FC<PersonalKhatmaTrackerProps> = ({
                   onClick={() => handleAdjustPages(-1)}
                   disabled={stats.completedPages === 0}
                   aria-label={t('إنقاص صفحة واحدة', 'Decrease by 1 page')}
-                  className="min-h-[40px] min-w-[40px] px-2.5 py-1.5 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-950 dark:hover:bg-slate-900 disabled:opacity-40 border border-[#8A6418]/25 dark:border-slate-800 text-xs text-[#5C5549] dark:text-slate-300 flex items-center justify-center transition-colors cursor-pointer"
+                  className="min-h-[40px] min-w-[40px] px-2.5 py-1.5 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-950 dark:hover:bg-slate-900 disabled:opacity-40 border border-[#8A6418]/25 dark:border-slate-800 text-xs text-[#5C5549] dark:text-slate-300 flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <Minus className="w-3.5 h-3.5" />
                 </button>
@@ -557,7 +557,7 @@ export const PersonalKhatmaTracker: React.FC<PersonalKhatmaTrackerProps> = ({
             <button
               type="button"
               onClick={handleOpenReadingNow}
-              className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl bg-[#D9B45A] hover:bg-[#e5c470] text-[#1B1A17] text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+              className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl bg-[#D9B45A] hover:bg-[#e5c470] text-[#1B1A17] text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               <BookOpen className="w-4 h-4" />
               <span>{t('افتح المصحف لمتابعة وِردك', "Open Mus'haf to Continue Wird")}</span>

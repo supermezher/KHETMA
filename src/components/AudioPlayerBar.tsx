@@ -1,11 +1,19 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Play, Pause, SkipBack, SkipForward, Volume2, RotateCcw, Clock, Download, Sparkles, SlidersHorizontal, ChevronUp, ChevronDown, CheckCircle2, AlertCircle, EyeOff, X } from 'lucide-react';
+import { Play, Pause, SkipBack, SkipForward, Volume2, RotateCcw, Repeat, Clock, Download, Loader2, Sparkles, SlidersHorizontal, ChevronUp, ChevronDown, CheckCircle2, AlertCircle, EyeOff, X } from 'lucide-react';
 import { Reciter, RECITERS_LIST, getRecitersByRiwayah, getAyahAudioUrl, getReciterDisplayName, getReciterDisplayStyle } from '../data/reciters';
 import type { RiwayahId } from '../data/quranEditions';
 import { SURAHS_LIST, getSurahDisplayName } from '../data/quranMetadata';
 import { isSurahCached, cacheSurahAudio, getCachedAudioBlobUrl } from '../utils/audioOfflineCache';
 import { toArabicIndic } from './khatma/KhatmaRing';
 import { AppLanguage, formatLocalizedDigits, useLanguage } from '../utils/i18n';
+import {
+  loadAudioPlayerPreferences,
+  saveAudioPlayerPreferences,
+  computeSeekTimeFromKey,
+  AudioPlaybackSpeed,
+  AudioRepeatMode,
+} from '../utils/phase5Helpers';
+import { resolveAudioRangeSelection } from '../utils/phase10Helpers';
 
 interface AudioPlayerBarProps {
   surahNumber: number;
@@ -37,6 +45,13 @@ interface AudioPlayerBarProps {
   onAdvanceNextSurah?: (nextSurahNumber: number) => void;
 }
 
+export interface AudioRangeLoopConfig {
+  startAyah: number;
+  endAyah: number;
+  repeatTarget: 2 | 3 | 'loop';
+  currentCycleCount: number;
+}
+
 export interface AudioEndTransitionInput {
   stopAfterAyahMode: boolean;
   memorizationRepeatTarget: 1 | 2 | 3 | 'loop';
@@ -46,11 +61,13 @@ export interface AudioEndTransitionInput {
   totalAyahs: number;
   surahNumber?: number;
   canAdvanceNextSurah?: boolean;
+  rangeLoop?: AudioRangeLoopConfig | null;
 }
 
 export type AudioEndAction =
   | { type: 'replay-same-ayah'; nextRepeatCount: number }
   | { type: 'advance-next-ayah'; nextAyahNumber: number }
+  | { type: 'loop-range-start'; nextAyahNumber: number; nextRangeCycleCount: number }
   | { type: 'advance-next-surah'; nextSurahNumber: number }
   | { type: 'stop' };
 
@@ -64,6 +81,7 @@ export function resolveAudioEndedTransition(input: AudioEndTransitionInput): Aud
     totalAyahs,
     surahNumber,
     canAdvanceNextSurah = false,
+    rangeLoop,
   } = input;
 
   if (stopAfterAyahMode) {
@@ -84,6 +102,33 @@ export function resolveAudioEndedTransition(input: AudioEndTransitionInput): Aud
     const target = repeatMode === '2-times' ? 2 : 3;
     if (currentRepeatCount < target) {
       return { type: 'replay-same-ayah', nextRepeatCount: currentRepeatCount + 1 };
+    }
+  }
+
+  if (rangeLoop) {
+    const clampedStart = Math.max(1, Math.min(totalAyahs, Math.min(rangeLoop.startAyah, rangeLoop.endAyah)));
+    const clampedEnd = Math.max(clampedStart, Math.min(totalAyahs, Math.max(rangeLoop.startAyah, rangeLoop.endAyah)));
+
+    if (currentAyahNumber >= clampedEnd) {
+      if (rangeLoop.repeatTarget === 'loop') {
+        return {
+          type: 'loop-range-start',
+          nextAyahNumber: clampedStart,
+          nextRangeCycleCount: rangeLoop.currentCycleCount,
+        };
+      }
+      if (rangeLoop.currentCycleCount < rangeLoop.repeatTarget) {
+        return {
+          type: 'loop-range-start',
+          nextAyahNumber: clampedStart,
+          nextRangeCycleCount: rangeLoop.currentCycleCount + 1,
+        };
+      }
+      return { type: 'stop' };
+    }
+
+    if (currentAyahNumber < totalAyahs) {
+      return { type: 'advance-next-ayah', nextAyahNumber: currentAyahNumber + 1 };
     }
   }
 
@@ -204,9 +249,15 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
   const PrevIcon = dir === 'rtl' ? SkipForward : SkipBack;
   const NextIcon = dir === 'rtl' ? SkipBack : SkipForward;
 
-  const [playbackSpeed, setPlaybackSpeed] = useState<number>(1.0);
-  const [repeatMode, setRepeatMode] = useState<'none' | '2-times' | '3-times' | 'loop'>('none');
+  const initialAudioPrefs = React.useMemo(() => loadAudioPlayerPreferences(), []);
+  const [playbackSpeed, setPlaybackSpeed] = useState<AudioPlaybackSpeed>(initialAudioPrefs.playbackSpeed);
+  const [repeatMode, setRepeatMode] = useState<AudioRepeatMode>(initialAudioPrefs.repeatMode);
   const [repeatCounter, setRepeatCounter] = useState<number>(1);
+  const [isRangeLoopEnabled, setIsRangeLoopEnabled] = useState<boolean>(false);
+  const [rangeStartAyah, setRangeStartAyah] = useState<number>(1);
+  const [rangeEndAyah, setRangeEndAyah] = useState<number>(() => Math.min(5, totalAyahs));
+  const [rangeRepeatTarget, setRangeRepeatTarget] = useState<2 | 3 | 'loop'>('loop');
+  const [rangeCycleCount, setRangeCycleCount] = useState<number>(1);
   const [khatmaTimerMinutes, setKhatmaTimerMinutes] = useState<number>(0);
   const [timeRemaining, setTimeRemaining] = useState<number>(0);
   const [isExpanded, setIsExpanded] = useState<boolean>(false);
@@ -223,6 +274,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const activeBlobUrlRef = useRef<string | null>(null);
   const repeatCounterRef = useRef<number>(1);
+  const rangeCycleCountRef = useRef<number>(1);
   const lastHandledNonceRef = useRef<number>(playTriggerNonce);
   const stopAfterAyahModeRef = useRef<boolean>(stopAfterAyahMode);
   stopAfterAyahModeRef.current = stopAfterAyahMode;
@@ -243,6 +295,10 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
   const isPlayingRef = useRef<boolean>(isPlaying);
   isPlayingRef.current = isPlaying;
   const [audioProgress, setAudioProgress] = useState(0);
+
+  useEffect(() => {
+    saveAudioPlayerPreferences({ playbackSpeed, repeatMode });
+  }, [playbackSpeed, repeatMode]);
 
   const syncMediaSessionPositionState = () => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
@@ -428,6 +484,15 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
     onMemorizationRepeatChange?.(1);
   }, [currentAyahNumber, surahNumber]);
 
+  // Reset A-B range loop cleanly when switching Surahs
+  useEffect(() => {
+    setIsRangeLoopEnabled(false);
+    setRangeStartAyah(1);
+    setRangeEndAyah(Math.min(5, Math.max(1, totalAyahs)));
+    rangeCycleCountRef.current = 1;
+    setRangeCycleCount(1);
+  }, [surahNumber, totalAyahs]);
+
   // System Media Session metadata (lock screen, notification center, Bluetooth displays)
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
@@ -555,6 +620,14 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
       totalAyahs,
       surahNumber,
       canAdvanceNextSurah: Boolean(onAdvanceNextSurah),
+      rangeLoop: isRangeLoopEnabled
+        ? {
+            startAyah: rangeStartAyah,
+            endAyah: rangeEndAyah,
+            repeatTarget: rangeRepeatTarget,
+            currentCycleCount: rangeCycleCountRef.current,
+          }
+        : null,
     });
 
     if (action.type === 'replay-same-ayah') {
@@ -584,11 +657,26 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
       onMemorizationRepeatChange?.(1);
     }
 
+    if (action.type === 'loop-range-start') {
+      rangeCycleCountRef.current = action.nextRangeCycleCount;
+      setRangeCycleCount(action.nextRangeCycleCount);
+      if (action.nextAyahNumber === currentAyahNumber && audioRef.current) {
+        audioRef.current.currentTime = 0;
+        audioRef.current.playbackRate = playbackSpeedRef.current;
+        audioRef.current.play().catch(() => {});
+      } else {
+        onAyahChange(action.nextAyahNumber);
+      }
+      return;
+    }
+
     if (action.type === 'advance-next-ayah') {
       onAyahChange(action.nextAyahNumber);
     } else if (action.type === 'advance-next-surah') {
       onAdvanceNextSurah?.(action.nextSurahNumber);
     } else {
+      rangeCycleCountRef.current = 1;
+      setRangeCycleCount(1);
       onPlayPauseToggle(false);
       onPlaybackCycleComplete?.(currentAyahNumber);
     }
@@ -610,6 +698,23 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
     const percent = Math.max(0, Math.min(1, clickX / rect.width));
     audioRef.current.currentTime = percent * audioRef.current.duration;
     syncMediaSessionPositionState();
+  };
+
+  const handleSeekKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const audio = audioRef.current;
+    if (!audio || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
+    const nextTime = computeSeekTimeFromKey({
+      key: e.key,
+      currentTime: audio.currentTime,
+      duration: audio.duration,
+      dir: 'ltr',
+    });
+    if (nextTime !== null) {
+      e.preventDefault();
+      audio.currentTime = nextTime;
+      setAudioProgress((nextTime / audio.duration) * 100);
+      syncMediaSessionPositionState();
+    }
   };
 
   const handleDownloadSurah = async () => {
@@ -725,7 +830,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
             <button
               type="button"
               onClick={handleRetryPlayback}
-              className="min-h-[30px] px-2.5 rounded-lg bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] font-bold text-[11px] cursor-pointer whitespace-nowrap"
+              className="min-h-[40px] px-3 rounded-lg bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] font-bold text-[11px] cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               {t('إعادة المحاولة', 'Retry')}
             </button>
@@ -733,9 +838,9 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
               type="button"
               onClick={() => setAudioError(null)}
               aria-label={t('إغلاق التنبيه', 'Dismiss error')}
-              className="min-w-[28px] min-h-[28px] rounded-lg hover:bg-rose-200/50 dark:hover:bg-rose-900/50 flex items-center justify-center cursor-pointer"
+              className="min-w-[40px] min-h-[40px] rounded-lg hover:bg-rose-200/50 dark:hover:bg-rose-900/50 flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-4 h-4" />
             </button>
           </div>
         </div>
@@ -757,8 +862,15 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
               {/* Scrubbable Audio Progress Line */}
               <div
                 dir="ltr"
+                role="slider"
+                tabIndex={0}
+                aria-label={t('شريط التقدم الصوتي للتلاوة', 'Recitation seek bar')}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(audioProgress)}
                 onClick={handleSeek}
-                className="w-full h-1.5 bg-[#E5DAC0] dark:bg-slate-800 hover:h-2 rounded-full cursor-pointer transition-all relative overflow-hidden"
+                onKeyDown={handleSeekKeyDown}
+                className="w-full h-1.5 bg-[#E5DAC0] dark:bg-slate-800 hover:h-2 focus-visible:h-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#D9B45A] rounded-full cursor-pointer transition-all relative overflow-hidden"
                 title={t('تقديم وتأخير التلاوة', 'Seek recitation')}
               >
                 <div
@@ -787,7 +899,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                     type="button"
                     onClick={onCloseMushafSheet}
                     aria-label={t('إغلاق أدوات التلاوة', 'Close audio controls')}
-                    className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl text-[#5C5549] dark:text-slate-400 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                    className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-[#5C5549] dark:text-slate-400 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -802,7 +914,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                     onClick={() => onAyahChange(Math.max(1, currentAyahNumber - 1))}
                     disabled={currentAyahNumber <= 1}
                     aria-label={t('الآية السابقة', 'Previous Ayah')}
-                    className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl bg-white dark:bg-slate-900 border border-[#D9B45A]/25 dark:border-slate-800 text-[#1B1A17] dark:text-slate-200 disabled:opacity-35 cursor-pointer"
+                    className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl bg-white dark:bg-slate-900 border border-[#D9B45A]/25 dark:border-slate-800 text-[#1B1A17] dark:text-slate-200 disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     <PrevIcon className="w-4 h-4" />
                   </button>
@@ -810,7 +922,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                     type="button"
                     onClick={() => onPlayPauseToggle(!isPlaying)}
                     aria-label={isPlaying ? t('إيقاف مؤقت', 'Pause') : t('تشغيل التلاوة', 'Play recitation')}
-                    className="w-11 h-11 rounded-full bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/50 text-[#F6EFDD] flex items-center justify-center shadow-lg transition-transform active:scale-95 cursor-pointer"
+                    className="w-11 h-11 rounded-full bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/50 text-[#F6EFDD] flex items-center justify-center shadow-lg transition-transform active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ms-0.5 text-[#D9B45A] fill-[#D9B45A]" />}
                   </button>
@@ -819,7 +931,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                     onClick={() => onAyahChange(Math.min(totalAyahs, currentAyahNumber + 1))}
                     disabled={currentAyahNumber >= totalAyahs}
                     aria-label={t('الآية التالية', 'Next Ayah')}
-                    className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl bg-white dark:bg-slate-900 border border-[#D9B45A]/25 dark:border-slate-800 text-[#1B1A17] dark:text-slate-200 disabled:opacity-35 cursor-pointer"
+                    className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl bg-white dark:bg-slate-900 border border-[#D9B45A]/25 dark:border-slate-800 text-[#1B1A17] dark:text-slate-200 disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     <NextIcon className="w-4 h-4" />
                   </button>
@@ -832,7 +944,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                     if (found) setSelectedReciter(found);
                   }}
                   aria-label={t('اختيار القارئ', 'Select reciter')}
-                  className="min-h-[40px] flex-1 min-w-0 bg-white dark:bg-slate-900 border border-[#D9B45A]/30 dark:border-slate-700/80 rounded-xl text-xs font-bold text-[#1B1A17] dark:text-[#F6EFDD] py-1.5 px-2.5 outline-none cursor-pointer"
+                  className="min-h-[40px] flex-1 min-w-0 bg-white dark:bg-slate-900 border border-[#D9B45A]/30 dark:border-slate-700/80 rounded-xl text-xs font-bold text-[#1B1A17] dark:text-[#F6EFDD] py-1.5 px-2.5 outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] cursor-pointer"
                 >
                   {renderReciterOptions()}
                 </select>
@@ -857,13 +969,14 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
               <div className="pt-2.5 border-t border-[#D9B45A]/20 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <button
                   type="button"
+                  aria-pressed={repeatMode !== 'none'}
                   onClick={() => {
                     if (repeatMode === 'none') setRepeatMode('2-times');
                     else if (repeatMode === '2-times') setRepeatMode('3-times');
                     else if (repeatMode === '3-times') setRepeatMode('loop');
                     else setRepeatMode('none');
                   }}
-                  className={`min-h-[36px] py-1 px-2.5 rounded-xl font-semibold border flex items-center gap-1 cursor-pointer ${
+                  className={`min-h-[40px] py-1.5 px-2.5 rounded-xl font-semibold border flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                     repeatMode !== 'none'
                       ? 'bg-[#D9B45A]/20 border-[#D9B45A]/60 text-[#8A6418] dark:text-[#D9B45A]'
                       : 'bg-white dark:bg-slate-900 border-[#D9B45A]/25 dark:border-slate-800 text-[#3F3A32] dark:text-slate-300'
@@ -882,12 +995,13 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                 </button>
 
                 <div className="flex items-center gap-1">
-                  {[0.75, 1.0, 1.25].map((speed) => (
+                  {([0.75, 1.0, 1.25] as const).map((speed) => (
                     <button
                       key={speed}
                       type="button"
+                      aria-pressed={playbackSpeed === speed}
                       onClick={() => setPlaybackSpeed(speed)}
-                      className={`min-h-[36px] py-1 px-2.5 rounded-xl font-bold cursor-pointer ${
+                      className={`min-h-[40px] py-1.5 px-2.5 rounded-xl font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                         playbackSpeed === speed
                           ? 'bg-[#1F3A6E] text-[#F6EFDD] border border-[#648CD4]/50'
                           : 'bg-white dark:bg-slate-900 border border-[#D9B45A]/20 dark:border-slate-800 text-[#3F3A32] dark:text-slate-300'
@@ -900,8 +1014,9 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
 
                 <button
                   type="button"
+                  aria-pressed={isSmartScrollEnabled}
                   onClick={onToggleSmartScroll}
-                  className={`min-h-[36px] py-1 px-2.5 rounded-xl font-semibold border flex items-center gap-1 cursor-pointer ${
+                  className={`min-h-[40px] py-1.5 px-2.5 rounded-xl font-semibold border flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                     isSmartScrollEnabled
                       ? 'bg-[#1F3A6E] dark:bg-[#1F3A6E]/60 border-[#648CD4]/50 text-[#F6EFDD] dark:text-[#D9B45A]'
                       : 'bg-white dark:bg-slate-900 border-[#D9B45A]/25 dark:border-slate-800 text-[#3F3A32] dark:text-slate-300'
@@ -912,6 +1027,137 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                 </button>
               </div>
 
+              {/* A-B Ayah Range Loop Section */}
+              <div className="pt-2.5 border-t border-[#D9B45A]/20 dark:border-slate-800/80 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !isRangeLoopEnabled;
+                      setIsRangeLoopEnabled(next);
+                      rangeCycleCountRef.current = 1;
+                      setRangeCycleCount(1);
+                      if (next) {
+                        const safeStart = Math.max(1, Math.min(totalAyahs, currentAyahNumber));
+                        const safeEnd = Math.min(totalAyahs, Math.max(safeStart, safeStart + 2));
+                        setRangeStartAyah(safeStart);
+                        setRangeEndAyah(safeEnd);
+                      }
+                    }}
+                    className={`min-h-[40px] py-1.5 px-2.5 rounded-xl font-bold border flex items-center gap-1.5 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                      isRangeLoopEnabled
+                        ? 'bg-[#D9B45A]/20 border-[#D9B45A] text-[#8A6418] dark:text-[#D9B45A]'
+                        : 'bg-white dark:bg-slate-900 border-[#D9B45A]/25 dark:border-slate-800 text-[#3F3A32] dark:text-slate-300'
+                    }`}
+                  >
+                    <Repeat className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {isRangeLoopEnabled
+                        ? t(
+                            `نطاق الحفظ: ${fmt(rangeStartAyah)}–${fmt(rangeEndAyah)}`,
+                            `Loop Range: ${fmt(rangeStartAyah)}–${fmt(rangeEndAyah)}`
+                          )
+                        : t('تكرار مقطع آيات (من - إلى)', 'A–B Range Loop')}
+                    </span>
+                  </button>
+
+                  {isRangeLoopEnabled && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const start = Math.min(rangeStartAyah, rangeEndAyah);
+                        rangeCycleCountRef.current = 1;
+                        setRangeCycleCount(1);
+                        onAyahChange(start);
+                        onPlayPauseToggle(true);
+                      }}
+                      className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] font-bold text-xs flex items-center gap-1.5 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                    >
+                      <Play className="w-3.5 h-3.5 text-[#D9B45A] fill-current" />
+                      <span>{t('تشغيل المقطع', 'Play Range')}</span>
+                    </button>
+                  )}
+                </div>
+
+                {isRangeLoopEnabled && (
+                  <div className="p-2.5 rounded-xl bg-[#EFE6D1]/65 dark:bg-slate-900/90 border border-[#D9B45A]/25 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 tabular-nums">
+                    <div className="flex items-center gap-1.5">
+                      <label className="text-[11px] font-semibold text-[#5C5549] dark:text-slate-400">
+                        {t('من:', 'From:')}
+                      </label>
+                      <select
+                        value={rangeStartAyah}
+                        onChange={(e) => {
+                          const next = resolveAudioRangeSelection(rangeStartAyah, rangeEndAyah, e.target.value, totalAyahs, 'start');
+                          setRangeStartAyah(next.start);
+                          setRangeEndAyah(next.end);
+                          rangeCycleCountRef.current = 1;
+                          setRangeCycleCount(1);
+                        }}
+                        aria-label={t('من الآية', 'From Ayah')}
+                        className="min-h-[40px] bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-700 rounded-lg px-2.5 py-1 text-xs font-bold text-[#1B1A17] dark:text-[#F6EFDD] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                      >
+                        {Array.from({ length: totalAyahs }, (_, i) => i + 1).map((n) => (
+                          <option key={n} value={n}>
+                            {fmt(n)}
+                          </option>
+                        ))}
+                      </select>
+
+                      <label className="text-[11px] font-semibold text-[#5C5549] dark:text-slate-400 ms-1">
+                        {t('إلى:', 'To:')}
+                      </label>
+                      <select
+                        value={rangeEndAyah}
+                        onChange={(e) => {
+                          const next = resolveAudioRangeSelection(rangeStartAyah, rangeEndAyah, e.target.value, totalAyahs, 'end');
+                          setRangeStartAyah(next.start);
+                          setRangeEndAyah(next.end);
+                          rangeCycleCountRef.current = 1;
+                          setRangeCycleCount(1);
+                        }}
+                        aria-label={t('إلى الآية', 'To Ayah')}
+                        className="min-h-[40px] bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-700 rounded-lg px-2.5 py-1 text-xs font-bold text-[#1B1A17] dark:text-[#F6EFDD] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                      >
+                        {Array.from({ length: totalAyahs }, (_, i) => i + 1).map((n) => (
+                          <option key={n} value={n}>
+                            {fmt(n)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      {([2, 3, 'loop'] as const).map((target) => {
+                        const active = rangeRepeatTarget === target;
+                        return (
+                          <button
+                            key={String(target)}
+                            type="button"
+                            onClick={() => {
+                              setRangeRepeatTarget(target);
+                              rangeCycleCountRef.current = 1;
+                              setRangeCycleCount(1);
+                            }}
+                            className={`min-h-[40px] px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                              active
+                                ? 'bg-[#1F3A6E] border-[#648CD4]/60 text-[#F6EFDD]'
+                                : 'bg-white dark:bg-slate-950 border-[#D9B45A]/20 dark:border-slate-800 text-[#5C5549] dark:text-slate-300'
+                            }`}
+                          >
+                            {target === 'loop'
+                              ? t('مستمر', 'Loop')
+                              : target === 2
+                              ? t(`مرتان (${fmt(rangeCycleCount)}/٢)`, `2× (${rangeCycleCount}/2)`)
+                              : t(`٣ مرات (${fmt(rangeCycleCount)}/٣)`, `3× (${rangeCycleCount}/3)`)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-1.5">
                   <Clock className="w-3.5 h-3.5 text-[#5C5549] dark:text-slate-400" />
@@ -919,7 +1165,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                     value={khatmaTimerMinutes}
                     onChange={(e) => setKhatmaTimerMinutes(Number(e.target.value))}
                     aria-label={t('مؤقت إيقاف الورد', 'Sleep timer')}
-                    className="min-h-[36px] bg-white dark:bg-slate-900 border border-[#D9B45A]/25 dark:border-slate-800 rounded-xl text-[#1B1A17] dark:text-[#F6EFDD] py-1 px-2.5 outline-none cursor-pointer"
+                    className="min-h-[40px] bg-white dark:bg-slate-900 border border-[#D9B45A]/25 dark:border-slate-800 rounded-xl text-[#1B1A17] dark:text-[#F6EFDD] py-1.5 px-2.5 outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] cursor-pointer"
                   >
                     <option value={0}>{t('مؤقت النوم: بدون', 'Sleep Timer: Off')}</option>
                     <option value={15}>{t('١٥ دقيقة', '15 min')}</option>
@@ -938,7 +1184,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                   type="button"
                   onClick={handleDownloadSurah}
                   disabled={isDownloaded || isDownloading}
-                  className={`min-h-[36px] py-1 px-3 rounded-xl font-semibold border flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  className={`min-h-[40px] py-1.5 px-3 rounded-xl font-semibold border flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                     isDownloaded
                       ? 'bg-[#1F3A6E] border-[#648CD4]/40 text-[#D9B45A]'
                       : downloadError
@@ -953,7 +1199,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                     </>
                   ) : isDownloading ? (
                     <>
-                      <Download className="w-3.5 h-3.5 animate-bounce text-[#D9B45A]" />
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D9B45A]" />
                       <span>
                         {downloadProgress
                           ? `${fmt(downloadProgress.completed)}/${fmt(downloadProgress.total)}`
@@ -991,7 +1237,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
               <button
                 type="button"
                 onClick={() => setIsMinimizedInFullScreen(false)}
-                className="min-h-[36px] flex items-center gap-2 hover:text-[#8A6418] dark:hover:text-white cursor-pointer"
+                className="min-h-[40px] flex items-center gap-2 hover:text-[#8A6418] dark:hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] rounded-full px-1"
                 title={t('إظهار مشغل التلاوة الكامل', 'Show full audio player')}
               >
                 <div className="relative flex items-center justify-center">
@@ -1007,7 +1253,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                 type="button"
                 onClick={() => onPlayPauseToggle(!isPlaying)}
                 aria-label={isPlaying ? t('إيقاف مؤقت', 'Pause') : t('تشغيل التلاوة', 'Play recitation')}
-                className="w-9 h-9 rounded-full bg-[#1F3A6E] text-[#F6EFDD] hover:bg-[#2E5499] border border-[#648CD4]/40 flex items-center justify-center cursor-pointer"
+                className="w-10 h-10 rounded-full bg-[#1F3A6E] text-[#F6EFDD] hover:bg-[#2E5499] border border-[#648CD4]/40 flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 title={isPlaying ? t('إيقاف مؤقت', 'Pause') : t('تشغيل التلاوة', 'Play recitation')}
               >
                 {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ms-0.5" />}
@@ -1017,7 +1263,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                   type="button"
                   onClick={onHideBar}
                   aria-label={t('إخفاء الشريط الصوتي', 'Hide audio bar')}
-                  className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-full text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   title={t('إخفاء الشريط الصوتي للقراءة بالعين', 'Hide audio bar for reading')}
                 >
                   <EyeOff className="w-3.5 h-3.5" />
@@ -1031,8 +1277,15 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
             {/* Top Interactive Progress Line (LTR for accurate scrub positioning) */}
             <div
               dir="ltr"
+              role="slider"
+              tabIndex={0}
+              aria-label={t('شريط التقدم الصوتي للتلاوة', 'Recitation seek bar')}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(audioProgress)}
               onClick={handleSeek}
-              className="w-full h-1.5 bg-[#E5DAC0] dark:bg-slate-800 hover:h-2 rounded-full cursor-pointer transition-all relative overflow-hidden"
+              onKeyDown={handleSeekKeyDown}
+              className="w-full h-1.5 bg-[#E5DAC0] dark:bg-slate-800 hover:h-2 focus-visible:h-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#D9B45A] rounded-full cursor-pointer transition-all relative overflow-hidden"
               title={t('تقديم وتأخير التلاوة', 'Seek recitation')}
             >
               <div
@@ -1051,7 +1304,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                     if (found) setSelectedReciter(found);
                   }}
                   aria-label={t('اختيار القارئ', 'Select reciter')}
-                  className="bg-white dark:bg-slate-950/90 border border-[#D9B45A]/30 dark:border-slate-700/80 rounded-lg text-xs font-bold text-[#1B1A17] dark:text-[#F6EFDD] py-1.5 px-2 outline-none max-w-[165px] cursor-pointer"
+                  className="min-h-[40px] bg-white dark:bg-slate-950/90 border border-[#D9B45A]/30 dark:border-slate-700/80 rounded-lg text-xs font-bold text-[#1B1A17] dark:text-[#F6EFDD] py-1.5 px-2 outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] max-w-[165px] cursor-pointer"
                 >
                   {renderReciterOptions()}
                 </select>
@@ -1064,7 +1317,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                     type="button"
                     onClick={() => setIsExpanded(!isExpanded)}
                     aria-label={t('خيارات إضافية', 'More options')}
-                    className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                    className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     title={t('خيارات إضافية', 'More options')}
                   >
                     <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -1074,7 +1327,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                       type="button"
                       onClick={onHideBar}
                       aria-label={t('إخفاء الشريط الصوتي', 'Hide audio bar')}
-                      className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                      className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       title={t('إخفاء الشريط الصوتي', 'Hide audio bar')}
                     >
                       <EyeOff className="w-3.5 h-3.5" />
@@ -1090,7 +1343,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                   disabled={currentAyahNumber <= 1}
                   aria-label={t('الآية السابقة', 'Previous Ayah')}
                   title={t('الآية السابقة', 'Previous Ayah')}
-                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white disabled:opacity-30 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white disabled:opacity-30 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <PrevIcon className="w-4 h-4" />
                 </button>
@@ -1099,7 +1352,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                   type="button"
                   onClick={() => onPlayPauseToggle(!isPlaying)}
                   aria-label={isPlaying ? t('إيقاف مؤقت', 'Pause') : t('تشغيل التلاوة', 'Play recitation')}
-                  className="w-10 h-10 rounded-full bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/50 text-[#F6EFDD] flex items-center justify-center shadow-lg transition-transform active:scale-95 cursor-pointer"
+                  className="w-10 h-10 rounded-full bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/50 text-[#F6EFDD] flex items-center justify-center shadow-lg transition-transform active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   title={isPlaying ? t('إيقاف مؤقت', 'Pause') : t('تشغيل التلاوة', 'Play recitation')}
                 >
                   {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ms-0.5 text-[#D9B45A] fill-[#D9B45A]" />}
@@ -1111,7 +1364,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                   disabled={currentAyahNumber >= totalAyahs}
                   aria-label={t('الآية التالية', 'Next Ayah')}
                   title={t('الآية التالية', 'Next Ayah')}
-                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white disabled:opacity-30 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white disabled:opacity-30 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <NextIcon className="w-4 h-4" />
                 </button>
@@ -1131,7 +1384,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                     if (found) setSelectedReciter(found);
                   }}
                   aria-label={t('اختيار القارئ', 'Select reciter')}
-                  className="bg-white dark:bg-slate-950/90 border border-[#D9B45A]/30 dark:border-slate-700/80 rounded-lg text-xs font-bold text-[#1B1A17] dark:text-[#F6EFDD] py-1.5 px-2 outline-none max-w-[155px] cursor-pointer"
+                  className="min-h-[40px] bg-white dark:bg-slate-950/90 border border-[#D9B45A]/30 dark:border-slate-700/80 rounded-lg text-xs font-bold text-[#1B1A17] dark:text-[#F6EFDD] py-1.5 px-2 outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] max-w-[155px] cursor-pointer"
                   title={t('اختيار القارئ', 'Select reciter')}
                 >
                   {renderReciterOptions()}
@@ -1145,7 +1398,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                   disabled={currentAyahNumber <= 1}
                   aria-label={t('الآية السابقة', 'Previous Ayah')}
                   title={t('الآية السابقة', 'Previous Ayah')}
-                  className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white disabled:opacity-30 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white disabled:opacity-30 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <PrevIcon className="w-4 h-4" />
                 </button>
@@ -1154,7 +1407,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                   type="button"
                   onClick={() => onPlayPauseToggle(!isPlaying)}
                   aria-label={isPlaying ? t('إيقاف مؤقت', 'Pause') : t('تشغيل التلاوة', 'Play recitation')}
-                  className="w-10 h-10 rounded-full bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/50 text-[#F6EFDD] flex items-center justify-center shadow-lg transition-transform active:scale-95 cursor-pointer"
+                  className="w-10 h-10 rounded-full bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/50 text-[#F6EFDD] flex items-center justify-center shadow-lg transition-transform active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   title={isPlaying ? t('إيقاف مؤقت', 'Pause') : t('تشغيل التلاوة', 'Play recitation')}
                 >
                   {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ms-0.5 text-[#D9B45A] fill-[#D9B45A]" />}
@@ -1166,7 +1419,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                   disabled={currentAyahNumber >= totalAyahs}
                   aria-label={t('الآية التالية', 'Next Ayah')}
                   title={t('الآية التالية', 'Next Ayah')}
-                  className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white disabled:opacity-30 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white disabled:opacity-30 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <NextIcon className="w-4 h-4" />
                 </button>
@@ -1181,7 +1434,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                   type="button"
                   onClick={() => setIsExpanded(!isExpanded)}
                   aria-label={t('خيارات إضافية', 'More options')}
-                  className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   title={t('خيارات إضافية (تكرار، سرعة الصوت)', 'More options (repeat, speed)')}
                 >
                   <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -1191,7 +1444,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                   type="button"
                   onClick={() => setIsMinimizedInFullScreen(true)}
                   aria-label={t('تصغير الشريط الصوتي', 'Minimize player')}
-                  className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   title={t('تصغير شريط الصوت لأيقونة', 'Minimize to floating pill')}
                 >
                   <ChevronDown className="w-4 h-4" />
@@ -1202,7 +1455,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                     type="button"
                     onClick={onHideBar}
                     aria-label={t('إخفاء الشريط الصوتي', 'Hide audio bar')}
-                    className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                    className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     title={t('إخفاء الشريط الصوتي للقراءة بالعين', 'Hide audio bar for reading')}
                   >
                     <EyeOff className="w-3.5 h-3.5" />
@@ -1213,72 +1466,189 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
 
             {/* Expanded Options in Full-Screen Mode */}
             {isExpanded && (
-              <div className="pt-2 border-t border-[#D9B45A]/20 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs">
-                {/* Repeat Mode */}
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[#5C5549] dark:text-slate-400 text-[11px]">{t('التكرار:', 'Repeat:')}</span>
+              <div className="pt-2 border-t border-[#D9B45A]/20 dark:border-slate-800/80 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {/* Repeat Mode */}
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[#5C5549] dark:text-slate-400 text-[11px]">{t('التكرار:', 'Repeat:')}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (repeatMode === 'none') setRepeatMode('2-times');
+                        else if (repeatMode === '2-times') setRepeatMode('3-times');
+                        else if (repeatMode === '3-times') setRepeatMode('loop');
+                        else setRepeatMode('none');
+                      }}
+                      className={`min-h-[40px] py-1 px-2.5 rounded-md font-medium border text-[11px] flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                        repeatMode !== 'none'
+                          ? 'bg-[#D9B45A]/20 border-[#D9B45A]/60 text-[#8A6418] dark:text-[#D9B45A]'
+                          : 'bg-white dark:bg-slate-950 border-[#D9B45A]/25 dark:border-slate-800 text-[#3F3A32] dark:text-slate-300'
+                      }`}
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>
+                        {repeatMode === 'none'
+                          ? t('بدون', 'Off')
+                          : repeatMode === '2-times'
+                          ? `2x (${repeatCounter})`
+                          : repeatMode === '3-times'
+                          ? `3x (${repeatCounter})`
+                          : t('مستمر', 'Loop')}
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* Audio Speed */}
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[#5C5549] dark:text-slate-400 text-[11px]">{t('السرعة:', 'Speed:')}</span>
+                    <div className="flex gap-1">
+                      {([0.75, 1.0, 1.25] as const).map((speed) => (
+                        <button
+                          key={speed}
+                          type="button"
+                          onClick={() => setPlaybackSpeed(speed)}
+                          className={`min-h-[40px] py-1 px-2.5 rounded font-semibold text-[11px] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                            playbackSpeed === speed
+                              ? 'bg-[#1F3A6E] text-[#F6EFDD] border border-[#648CD4]/50'
+                              : 'bg-white dark:bg-slate-950 border border-[#D9B45A]/20 dark:border-transparent text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
+                          }`}
+                        >
+                          {speed}x
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Smart scroll toggle */}
                   <button
                     type="button"
-                    onClick={() => {
-                      if (repeatMode === 'none') setRepeatMode('2-times');
-                      else if (repeatMode === '2-times') setRepeatMode('3-times');
-                      else if (repeatMode === '3-times') setRepeatMode('loop');
-                      else setRepeatMode('none');
-                    }}
-                    className={`min-h-[32px] py-1 px-2.5 rounded-md font-medium border text-[11px] flex items-center gap-1 cursor-pointer ${
-                      repeatMode !== 'none'
-                        ? 'bg-[#D9B45A]/20 border-[#D9B45A]/60 text-[#8A6418] dark:text-[#D9B45A]'
+                    onClick={onToggleSmartScroll}
+                    className={`min-h-[40px] py-1 px-2.5 rounded-md font-medium border text-[11px] flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                      isSmartScrollEnabled
+                        ? 'bg-[#1F3A6E] dark:bg-[#1F3A6E]/50 border-[#648CD4]/50 text-[#F6EFDD] dark:text-[#D9B45A]'
                         : 'bg-white dark:bg-slate-950 border-[#D9B45A]/25 dark:border-slate-800 text-[#3F3A32] dark:text-slate-300'
                     }`}
+                    title={t('مزامنة نزول الصفحة مع تلاوة الشيخ', 'Sync page scrolling with recitation')}
                   >
-                    <RotateCcw className="w-3 h-3" />
-                    <span>
-                      {repeatMode === 'none'
-                        ? t('بدون', 'Off')
-                        : repeatMode === '2-times'
-                        ? `2x (${repeatCounter})`
-                        : repeatMode === '3-times'
-                        ? `3x (${repeatCounter})`
-                        : t('مستمر', 'Loop')}
-                    </span>
+                    <Sparkles className="w-3 h-3" />
+                    <span>{t('مزامنة التمرير', 'Auto-Sync')}</span>
                   </button>
                 </div>
 
-                {/* Audio Speed */}
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[#5C5549] dark:text-slate-400 text-[11px]">{t('السرعة:', 'Speed:')}</span>
-                  <div className="flex gap-1">
-                    {[0.75, 1.0, 1.25].map((speed) => (
-                      <button
-                        key={speed}
-                        type="button"
-                        onClick={() => setPlaybackSpeed(speed)}
-                        className={`min-h-[30px] py-0.5 px-2 rounded font-semibold text-[11px] cursor-pointer ${
-                          playbackSpeed === speed
-                            ? 'bg-[#1F3A6E] text-[#F6EFDD] border border-[#648CD4]/50'
-                            : 'bg-white dark:bg-slate-950 border border-[#D9B45A]/20 dark:border-transparent text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
-                        }`}
-                      >
-                        {speed}x
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                {/* Full-Screen A-B Range Loop Controls */}
+                <div className="pt-2 border-t border-[#D9B45A]/15 dark:border-slate-800/70 flex flex-wrap items-center justify-between gap-2 tabular-nums">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !isRangeLoopEnabled;
+                        setIsRangeLoopEnabled(next);
+                        rangeCycleCountRef.current = 1;
+                        setRangeCycleCount(1);
+                        if (next) {
+                          const safeStart = Math.max(1, Math.min(totalAyahs, currentAyahNumber));
+                          const safeEnd = Math.min(totalAyahs, Math.max(safeStart, safeStart + 2));
+                          setRangeStartAyah(safeStart);
+                          setRangeEndAyah(safeEnd);
+                        }
+                      }}
+                      className={`min-h-[40px] py-1 px-2.5 rounded-lg text-[11px] font-bold border flex items-center gap-1 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                        isRangeLoopEnabled
+                          ? 'bg-[#D9B45A]/20 border-[#D9B45A] text-[#8A6418] dark:text-[#D9B45A]'
+                          : 'bg-white dark:bg-slate-950 border-[#D9B45A]/25 dark:border-slate-800 text-[#3F3A32] dark:text-slate-300'
+                      }`}
+                    >
+                      <Repeat className="w-3 h-3 shrink-0" />
+                      <span>
+                        {isRangeLoopEnabled
+                          ? t(`نطاق: ${fmt(rangeStartAyah)}–${fmt(rangeEndAyah)}`, `Range: ${fmt(rangeStartAyah)}–${fmt(rangeEndAyah)}`)
+                          : t('تكرار مقطع آيات', 'A–B Loop')}
+                      </span>
+                    </button>
 
-                {/* Smart scroll toggle */}
-                <button
-                  type="button"
-                  onClick={onToggleSmartScroll}
-                  className={`min-h-[32px] py-1 px-2.5 rounded-md font-medium border text-[11px] flex items-center gap-1 cursor-pointer ${
-                    isSmartScrollEnabled
-                      ? 'bg-[#1F3A6E] dark:bg-[#1F3A6E]/50 border-[#648CD4]/50 text-[#F6EFDD] dark:text-[#D9B45A]'
-                      : 'bg-white dark:bg-slate-950 border-[#D9B45A]/25 dark:border-slate-800 text-[#3F3A32] dark:text-slate-300'
-                  }`}
-                  title={t('مزامنة نزول الصفحة مع تلاوة الشيخ', 'Sync page scrolling with recitation')}
-                >
-                  <Sparkles className="w-3 h-3" />
-                  <span>{t('مزامنة التمرير', 'Auto-Sync')}</span>
-                </button>
+                    {isRangeLoopEnabled && (
+                      <>
+                        <select
+                          value={rangeStartAyah}
+                          onChange={(e) => {
+                            const next = resolveAudioRangeSelection(rangeStartAyah, rangeEndAyah, e.target.value, totalAyahs, 'start');
+                            setRangeStartAyah(next.start);
+                            setRangeEndAyah(next.end);
+                            rangeCycleCountRef.current = 1;
+                            setRangeCycleCount(1);
+                          }}
+                          aria-label={t('من الآية', 'From Ayah')}
+                          className="min-h-[40px] bg-white dark:bg-slate-950 border border-[#D9B45A]/25 dark:border-slate-700 rounded-md px-2 py-1 text-[11px] font-bold text-[#1B1A17] dark:text-[#F6EFDD] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                        >
+                          {Array.from({ length: totalAyahs }, (_, i) => i + 1).map((n) => (
+                            <option key={n} value={n}>{fmt(n)}</option>
+                          ))}
+                        </select>
+                        <span className="text-[11px] text-[#5C5549] dark:text-slate-400">–</span>
+                        <select
+                          value={rangeEndAyah}
+                          onChange={(e) => {
+                            const next = resolveAudioRangeSelection(rangeStartAyah, rangeEndAyah, e.target.value, totalAyahs, 'end');
+                            setRangeStartAyah(next.start);
+                            setRangeEndAyah(next.end);
+                            rangeCycleCountRef.current = 1;
+                            setRangeCycleCount(1);
+                          }}
+                          aria-label={t('إلى الآية', 'To Ayah')}
+                          className="min-h-[40px] bg-white dark:bg-slate-950 border border-[#D9B45A]/25 dark:border-slate-700 rounded-md px-2 py-1 text-[11px] font-bold text-[#1B1A17] dark:text-[#F6EFDD] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                        >
+                          {Array.from({ length: totalAyahs }, (_, i) => i + 1).map((n) => (
+                            <option key={n} value={n}>{fmt(n)}</option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const start = Math.min(rangeStartAyah, rangeEndAyah);
+                            rangeCycleCountRef.current = 1;
+                            setRangeCycleCount(1);
+                            onAyahChange(start);
+                            onPlayPauseToggle(true);
+                          }}
+                          className="min-h-[40px] px-2.5 py-1 rounded-md bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] font-bold text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                        >
+                          <Play className="w-3 h-3 text-[#D9B45A] fill-current" />
+                          <span>{t('تشغيل', 'Play')}</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+
+                  {isRangeLoopEnabled && (
+                    <div className="flex items-center gap-1">
+                      {([2, 3, 'loop'] as const).map((target) => {
+                        const active = rangeRepeatTarget === target;
+                        return (
+                          <button
+                            key={String(target)}
+                            type="button"
+                            onClick={() => {
+                              setRangeRepeatTarget(target);
+                              rangeCycleCountRef.current = 1;
+                              setRangeCycleCount(1);
+                            }}
+                            className={`min-h-[40px] px-2.5 py-1 rounded-md text-[10px] font-bold border cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                              active
+                                ? 'bg-[#1F3A6E] border-[#648CD4]/60 text-[#F6EFDD]'
+                                : 'bg-white dark:bg-slate-950 border-[#D9B45A]/20 dark:border-slate-800 text-[#5C5549] dark:text-slate-300'
+                            }`}
+                          >
+                            {target === 'loop'
+                              ? t('مستمر', 'Loop')
+                              : target === 2
+                              ? t(`مرتان (${fmt(rangeCycleCount)}/٢)`, `2× (${rangeCycleCount}/2)`)
+                              : t(`٣ مرات (${fmt(rangeCycleCount)}/٣)`, `3× (${rangeCycleCount}/3)`)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -1289,8 +1659,15 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
           {/* Progress line (LTR for accurate scrub positioning) */}
           <div
             dir="ltr"
+            role="slider"
+            tabIndex={0}
+            aria-label={t('شريط التقدم الصوتي للتلاوة', 'Recitation seek bar')}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(audioProgress)}
             onClick={handleSeek}
-            className="w-full h-1 bg-[#E5DAC0] dark:bg-slate-800 hover:h-2 cursor-pointer transition-all relative"
+            onKeyDown={handleSeekKeyDown}
+            className="w-full h-1 bg-[#E5DAC0] dark:bg-slate-800 hover:h-2 focus-visible:h-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#D9B45A] cursor-pointer transition-all relative"
           >
             <div
               className="h-full bg-gradient-to-r from-[#2E5499] to-[#D9B45A]"
@@ -1307,7 +1684,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
               onClick={() => onPlayPauseToggle(!isPlaying)}
               aria-label={isPlaying ? t('إيقاف مؤقت', 'Pause') : t('تشغيل التلاوة', 'Play recitation')}
               title={isPlaying ? t('إيقاف مؤقت', 'Pause') : t('تشغيل التلاوة', 'Play recitation')}
-              className="w-9 h-9 shrink-0 rounded-full bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/50 text-[#F6EFDD] flex items-center justify-center shadow-md transition-transform active:scale-95 cursor-pointer"
+              className="w-10 h-10 shrink-0 rounded-full bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/50 text-[#F6EFDD] flex items-center justify-center shadow-md transition-transform active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               {isPlaying ? (
                 <Pause className="w-4 h-4" />
@@ -1319,7 +1696,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
             <button
               type="button"
               onClick={() => setIsExpanded(!isExpanded)}
-              className="min-w-0 flex-1 text-start cursor-pointer"
+              className="min-w-0 min-h-[40px] flex-1 text-start cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] rounded-lg px-1"
               title={t('توسيع أدوات التلاوة', 'Expand audio controls')}
             >
               <div className="flex items-center gap-1.5 text-xs font-bold text-[#1B1A17] dark:text-[#F6EFDD] truncate">
@@ -1340,7 +1717,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
               onClick={() => setIsExpanded(!isExpanded)}
               aria-expanded={isExpanded}
               aria-label={isExpanded ? t('طي خيارات المشغّل', 'Collapse player options') : t('توسيع خيارات المشغّل', 'Expand player options')}
-              className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl text-[#3F3A32] dark:text-slate-300 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 border border-[#D9B45A]/25 dark:border-slate-800 bg-white dark:bg-slate-900 transition-colors cursor-pointer"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-[#3F3A32] dark:text-slate-300 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 border border-[#D9B45A]/25 dark:border-slate-800 bg-white dark:bg-slate-900 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               {isExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
             </button>
@@ -1350,7 +1727,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                 type="button"
                 onClick={onHideBar}
                 aria-label={t('إخفاء الشريط الصوتي للقراءة بالعين', 'Hide audio bar for visual reading')}
-                className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl text-[#3F3A32] dark:text-slate-300 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 border border-[#D9B45A]/25 dark:border-slate-800 bg-white dark:bg-slate-900 transition-colors cursor-pointer"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-[#3F3A32] dark:text-slate-300 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 border border-[#D9B45A]/25 dark:border-slate-800 bg-white dark:bg-slate-900 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <EyeOff className="w-4 h-4" />
               </button>
@@ -1390,7 +1767,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
               disabled={currentAyahNumber <= 1}
               aria-label={t('الآية السابقة', 'Previous Ayah')}
               title={t('الآية السابقة', 'Previous Ayah')}
-              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white disabled:opacity-40 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white disabled:opacity-40 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               <PrevIcon className="w-4 h-4" />
             </button>
@@ -1400,7 +1777,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
               onClick={() => onPlayPauseToggle(!isPlaying)}
               aria-label={isPlaying ? t('إيقاف مؤقت', 'Pause') : t('تشغيل التلاوة', 'Play recitation')}
               title={isPlaying ? t('إيقاف مؤقت', 'Pause') : t('تشغيل التلاوة', 'Play recitation')}
-              className="w-10 h-10 rounded-full bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/50 text-[#F6EFDD] flex items-center justify-center shadow-lg transition-transform active:scale-95 cursor-pointer"
+              className="w-10 h-10 rounded-full bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/50 text-[#F6EFDD] flex items-center justify-center shadow-lg transition-transform active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 ms-0.5 text-[#D9B45A] fill-[#D9B45A]" />}
             </button>
@@ -1411,7 +1788,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
               disabled={currentAyahNumber >= totalAyahs}
               aria-label={t('الآية التالية', 'Next Ayah')}
               title={t('الآية التالية', 'Next Ayah')}
-              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white disabled:opacity-40 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white disabled:opacity-40 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               <NextIcon className="w-4 h-4" />
             </button>
@@ -1421,8 +1798,9 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              aria-pressed={isSmartScrollEnabled}
               onClick={onToggleSmartScroll}
-              className={`min-h-[38px] flex items-center gap-1.5 py-1.5 px-3 rounded-xl text-xs font-semibold border transition-all cursor-pointer whitespace-nowrap ${
+              className={`min-h-[40px] flex items-center gap-1.5 py-1.5 px-3 rounded-xl text-xs font-semibold border transition-all cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                 isSmartScrollEnabled
                   ? 'bg-[#1F3A6E] border-[#648CD4]/60 text-[#D9B45A] shadow-sm'
                   : 'bg-white dark:bg-slate-900 border-[#D9B45A]/25 dark:border-slate-800 text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
@@ -1440,7 +1818,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                 if (found) setSelectedReciter(found);
               }}
               aria-label={t('اختيار القارئ', 'Select reciter')}
-              className="min-h-[38px] bg-white dark:bg-slate-900 border border-[#D9B45A]/30 dark:border-slate-700/80 rounded-xl text-xs text-[#1B1A17] dark:text-[#F6EFDD] py-1.5 px-2.5 outline-none max-w-[175px] cursor-pointer"
+              className="min-h-[40px] bg-white dark:bg-slate-900 border border-[#D9B45A]/30 dark:border-slate-700/80 rounded-xl text-xs text-[#1B1A17] dark:text-[#F6EFDD] py-1.5 px-2.5 outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] max-w-[175px] cursor-pointer"
             >
               {renderReciterOptions()}
             </select>
@@ -1449,7 +1827,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
               type="button"
               onClick={() => setIsExpanded(!isExpanded)}
               aria-label={t('خيارات الختمة والتكرار والسرعة', 'Timer, repeat & speed options')}
-              className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               title={t('خيارات الختمة والتكرار والسرعة', 'Timer, repeat & speed options')}
             >
               {isExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
@@ -1460,7 +1838,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                 type="button"
                 onClick={onHideBar}
                 aria-label={t('إخفاء الشريط الصوتي للقراءة بالعين', 'Hide audio bar for visual reading')}
-                className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 title={t('إخفاء الشريط الصوتي للقراءة بالعين', 'Hide audio bar for visual reading')}
               >
                 <EyeOff className="w-4 h-4" />
@@ -1479,7 +1857,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                   type="button"
                   onClick={() => onAyahChange(Math.max(1, currentAyahNumber - 1))}
                   disabled={currentAyahNumber <= 1}
-                  className="min-h-[36px] px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-[#D9B45A]/25 dark:border-slate-800 text-[#1B1A17] dark:text-slate-200 disabled:opacity-40 flex items-center gap-1 cursor-pointer"
+                  className="min-h-[40px] px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-[#D9B45A]/25 dark:border-slate-800 text-[#1B1A17] dark:text-slate-200 disabled:opacity-40 flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <PrevIcon className="w-3.5 h-3.5" />
                   <span>{t('السابقة', 'Prev')}</span>
@@ -1488,7 +1866,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                   type="button"
                   onClick={() => onAyahChange(Math.min(totalAyahs, currentAyahNumber + 1))}
                   disabled={currentAyahNumber >= totalAyahs}
-                  className="min-h-[36px] px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-[#D9B45A]/25 dark:border-slate-800 text-[#1B1A17] dark:text-slate-200 disabled:opacity-40 flex items-center gap-1 cursor-pointer"
+                  className="min-h-[40px] px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-[#D9B45A]/25 dark:border-slate-800 text-[#1B1A17] dark:text-slate-200 disabled:opacity-40 flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <span>{t('التالية', 'Next')}</span>
                   <NextIcon className="w-3.5 h-3.5" />
@@ -1503,7 +1881,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                     if (found) setSelectedReciter(found);
                   }}
                   aria-label={t('اختيار القارئ', 'Select reciter')}
-                  className="min-h-[36px] bg-white dark:bg-slate-900 border border-[#D9B45A]/30 dark:border-slate-700/80 rounded-lg text-[11px] text-[#1B1A17] dark:text-[#F6EFDD] py-1 px-2 outline-none max-w-[140px]"
+                  className="min-h-[40px] bg-white dark:bg-slate-900 border border-[#D9B45A]/30 dark:border-slate-700/80 rounded-lg text-[11px] text-[#1B1A17] dark:text-[#F6EFDD] py-1 px-2 outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] max-w-[140px]"
                 >
                   {renderReciterOptions()}
                 </select>
@@ -1511,7 +1889,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                 <button
                   type="button"
                   onClick={onToggleSmartScroll}
-                  className={`min-h-[36px] px-2.5 rounded-lg text-[11px] font-semibold border flex items-center gap-1 cursor-pointer ${
+                  className={`min-h-[40px] px-2.5 rounded-lg text-[11px] font-semibold border flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                     isSmartScrollEnabled
                       ? 'bg-[#1F3A6E] border-[#648CD4]/60 text-[#D9B45A]'
                       : 'bg-white dark:bg-slate-900 border-[#D9B45A]/25 dark:border-slate-800 text-[#3F3A32] dark:text-slate-300'
@@ -1529,13 +1907,14 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                 <span className="text-[#5C5549] dark:text-slate-400">{t('تكرار الآية:', 'Repeat:')}</span>
                 <button
                   type="button"
+                  aria-pressed={repeatMode !== 'none'}
                   onClick={() => {
                     if (repeatMode === 'none') setRepeatMode('2-times');
                     else if (repeatMode === '2-times') setRepeatMode('3-times');
                     else if (repeatMode === '3-times') setRepeatMode('loop');
                     else setRepeatMode('none');
                   }}
-                  className={`min-h-[34px] py-1 px-2.5 rounded-lg font-medium border flex items-center gap-1 cursor-pointer ${
+                  className={`min-h-[40px] py-1 px-2.5 rounded-lg font-medium border flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                     repeatMode !== 'none'
                       ? 'bg-[#D9B45A]/20 border-[#D9B45A]/60 text-[#8A6418] dark:text-[#D9B45A]'
                       : 'bg-white dark:bg-slate-900 border-[#D9B45A]/25 dark:border-slate-800 text-[#3F3A32] dark:text-slate-300'
@@ -1558,12 +1937,13 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
               <div className="flex items-center gap-2">
                 <span className="text-[#5C5549] dark:text-slate-400">{t('السرعة:', 'Speed:')}</span>
                 <div className="flex gap-1">
-                  {[0.75, 1.0, 1.25].map((speed) => (
+                  {([0.75, 1.0, 1.25] as const).map((speed) => (
                     <button
                       key={speed}
                       type="button"
+                      aria-pressed={playbackSpeed === speed}
                       onClick={() => setPlaybackSpeed(speed)}
-                      className={`min-h-[32px] py-0.5 px-2.5 rounded-md font-semibold cursor-pointer ${
+                      className={`min-h-[40px] py-1 px-2.5 rounded-md font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                         playbackSpeed === speed
                           ? 'bg-[#1F3A6E] text-[#F6EFDD] border border-[#648CD4]/50'
                           : 'bg-white dark:bg-slate-800 border border-[#D9B45A]/20 dark:border-transparent text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
@@ -1583,7 +1963,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                   value={khatmaTimerMinutes}
                   onChange={(e) => setKhatmaTimerMinutes(Number(e.target.value))}
                   aria-label={t('مؤقت إيقاف الورد', 'Sleep timer')}
-                  className="min-h-[34px] bg-white dark:bg-slate-900 border border-[#D9B45A]/25 dark:border-slate-800 rounded-md text-[#1B1A17] dark:text-[#F6EFDD] py-0.5 px-2 outline-none"
+                  className="min-h-[40px] bg-white dark:bg-slate-900 border border-[#D9B45A]/25 dark:border-slate-800 rounded-md text-[#1B1A17] dark:text-[#F6EFDD] py-1 px-2 outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <option value={0}>{t('بدون إيقاف', 'Off')}</option>
                   <option value={15}>{t('15 دقيقة', '15 min')}</option>
@@ -1604,7 +1984,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                   type="button"
                   onClick={handleDownloadSurah}
                   disabled={isDownloaded || isDownloading}
-                  className={`min-h-[34px] py-1 px-2.5 rounded-lg font-medium border flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  className={`min-h-[40px] py-1 px-2.5 rounded-lg font-medium border flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                     isDownloaded
                       ? 'bg-[#1F3A6E] border-[#648CD4]/40 text-[#D9B45A]'
                       : downloadError
@@ -1624,7 +2004,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                     </>
                   ) : isDownloading ? (
                     <>
-                      <Download className="w-3.5 h-3.5 animate-bounce text-[#D9B45A]" />
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D9B45A]" />
                       <span>
                         {downloadProgress
                           ? t(`جارٍ الحفظ (${downloadProgress.completed}/${downloadProgress.total})...`, `Saving (${downloadProgress.completed}/${downloadProgress.total})...`)
@@ -1644,6 +2024,120 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                   )}
                 </button>
               </div>
+            </div>
+            {/* A-B Ayah Range Loop in Standard Expanded Drawer */}
+            <div className="pt-2 border-t border-[#D9B45A]/15 dark:border-slate-800/70 flex flex-wrap items-center justify-between gap-2 tabular-nums">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !isRangeLoopEnabled;
+                    setIsRangeLoopEnabled(next);
+                    rangeCycleCountRef.current = 1;
+                    setRangeCycleCount(1);
+                    if (next) {
+                      const safeStart = Math.max(1, Math.min(totalAyahs, currentAyahNumber));
+                      const safeEnd = Math.min(totalAyahs, Math.max(safeStart, safeStart + 2));
+                      setRangeStartAyah(safeStart);
+                      setRangeEndAyah(safeEnd);
+                    }
+                  }}
+                  className={`min-h-[40px] py-1 px-2.5 rounded-lg font-bold border flex items-center gap-1.5 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                    isRangeLoopEnabled
+                      ? 'bg-[#D9B45A]/20 border-[#D9B45A] text-[#8A6418] dark:text-[#D9B45A]'
+                      : 'bg-white dark:bg-slate-900 border-[#D9B45A]/25 dark:border-slate-800 text-[#3F3A32] dark:text-slate-300'
+                  }`}
+                >
+                  <Repeat className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {isRangeLoopEnabled
+                      ? t(`نطاق: ${fmt(rangeStartAyah)}–${fmt(rangeEndAyah)}`, `Range: ${fmt(rangeStartAyah)}–${fmt(rangeEndAyah)}`)
+                      : t('تكرار مقطع آيات', 'A–B Range Loop')}
+                  </span>
+                </button>
+
+                {isRangeLoopEnabled && (
+                  <>
+                    <select
+                      value={rangeStartAyah}
+                      onChange={(e) => {
+                        const next = resolveAudioRangeSelection(rangeStartAyah, rangeEndAyah, e.target.value, totalAyahs, 'start');
+                        setRangeStartAyah(next.start);
+                        setRangeEndAyah(next.end);
+                        rangeCycleCountRef.current = 1;
+                        setRangeCycleCount(1);
+                      }}
+                      aria-label={t('من الآية', 'From Ayah')}
+                      className="min-h-[40px] bg-white dark:bg-slate-900 border border-[#D9B45A]/30 dark:border-slate-700 rounded-md px-2 py-1 text-xs font-bold text-[#1B1A17] dark:text-[#F6EFDD] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                    >
+                      {Array.from({ length: totalAyahs }, (_, i) => i + 1).map((n) => (
+                        <option key={n} value={n}>
+                          {t(`من ${fmt(n)}`, `From ${fmt(n)}`)}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={rangeEndAyah}
+                      onChange={(e) => {
+                        const next = resolveAudioRangeSelection(rangeStartAyah, rangeEndAyah, e.target.value, totalAyahs, 'end');
+                        setRangeStartAyah(next.start);
+                        setRangeEndAyah(next.end);
+                        rangeCycleCountRef.current = 1;
+                        setRangeCycleCount(1);
+                      }}
+                      aria-label={t('إلى الآية', 'To Ayah')}
+                      className="min-h-[40px] bg-white dark:bg-slate-900 border border-[#D9B45A]/30 dark:border-slate-700 rounded-md px-2 py-1 text-xs font-bold text-[#1B1A17] dark:text-[#F6EFDD] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                    >
+                      {Array.from({ length: totalAyahs }, (_, i) => i + 1).map((n) => (
+                        <option key={n} value={n}>
+                          {t(`إلى ${fmt(n)}`, `To ${fmt(n)}`)}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const start = Math.min(rangeStartAyah, rangeEndAyah);
+                        rangeCycleCountRef.current = 1;
+                        setRangeCycleCount(1);
+                        onAyahChange(start);
+                        onPlayPauseToggle(true);
+                      }}
+                      className="min-h-[40px] px-2.5 py-1 rounded-lg bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                    >
+                      <Play className="w-3 h-3 text-[#D9B45A] fill-current" />
+                      <span>{t('تشغيل النطاق', 'Play Range')}</span>
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {isRangeLoopEnabled && (
+                <div className="flex items-center gap-1">
+                  {([2, 3, 'loop'] as const).map((target) => (
+                    <button
+                      key={String(target)}
+                      type="button"
+                      onClick={() => {
+                        setRangeRepeatTarget(target);
+                        rangeCycleCountRef.current = 1;
+                        setRangeCycleCount(1);
+                      }}
+                      className={`min-h-[40px] px-2.5 py-1 rounded-md font-bold border cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                        rangeRepeatTarget === target
+                          ? 'bg-[#1F3A6E] border-[#648CD4]/60 text-[#F6EFDD]'
+                          : 'bg-white dark:bg-slate-900 border-[#D9B45A]/20 dark:border-slate-800 text-[#5C5549] dark:text-slate-300'
+                      }`}
+                    >
+                      {target === 'loop'
+                        ? t('مستمر', 'Loop')
+                        : target === 2
+                        ? t(`٢× (${fmt(rangeCycleCount)}/٢)`, `2× (${rangeCycleCount}/2)`)
+                        : t(`٣× (${fmt(rangeCycleCount)}/٣)`, `3× (${rangeCycleCount}/3)`)}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}

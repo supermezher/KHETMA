@@ -14,6 +14,11 @@ import { SURAHS_LIST, getSurahDisplayName } from '../../data/quranMetadata';
 import { alignUthmaniWithTajweed, getTajweedTokenTooltip } from '../../utils/tajweedParser';
 import { safeLocalStorage } from '../../utils/safeStorage';
 import { formatLocalizedDigits, useLanguage } from '../../utils/i18n';
+import { handleTabListKeyNavigation } from '../../utils/phase9Helpers';
+import {
+  collectIncorrectQuestionIds,
+  resolveNextUnansweredQuizIndex,
+} from '../../utils/phase7Helpers';
 import {
   evaluateRecitationAgainstAyah,
   RecitationEvaluationResult,
@@ -94,7 +99,10 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
   isEnglishRef.current = isEnglish;
   const [selectedCategory, setSelectedCategory] = useState<QuizCategoryId | 'all'>('all');
   const [selectedType, setSelectedType] = useState<TajweedQuizQuestionType | 'all'>('all');
+  const [retryOnlyIds, setRetryOnlyIds] = useState<number[] | null>(null);
   const [currentIdx, setCurrentIdx] = useState<number>(0);
+  const categoryTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const typeTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   // Per-session answers: questionId -> { isCorrect, chosenOption?: number, chosenWordIndex?: number }
   const [sessionAnswers, setSessionAnswers] = useState<
@@ -142,13 +150,19 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
 
   const activeReciter = selectedReciter || RECITERS_LIST[0];
 
-  const filteredQuestions = useMemo(() => {
+  const baseFilteredQuestions = useMemo(() => {
     return TAJWEED_QUIZ.filter((q) => {
       if (selectedCategory !== 'all' && q.category !== selectedCategory) return false;
       if (selectedType !== 'all' && q.type !== selectedType) return false;
       return true;
     });
   }, [selectedCategory, selectedType]);
+
+  const filteredQuestions = useMemo(() => {
+    if (!retryOnlyIds) return baseFilteredQuestions;
+    const idSet = new Set(retryOnlyIds);
+    return baseFilteredQuestions.filter((q) => idSet.has(q.id));
+  }, [baseFilteredQuestions, retryOnlyIds]);
 
   const currentQuestion: TajweedQuizQuestion | undefined =
     filteredQuestions[Math.min(currentIdx, Math.max(0, filteredQuestions.length - 1))];
@@ -196,6 +210,7 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
   };
 
   useEffect(() => {
+    setRetryOnlyIds(null);
     setCurrentIdx(0);
   }, [selectedCategory, selectedType]);
 
@@ -487,11 +502,36 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
   };
 
   const handleResetSession = () => {
+    setRetryOnlyIds(null);
     setSessionAnswers({});
     setCurrentIdx(0);
   };
 
+  const incorrectQuestionIds = useMemo(
+    () => collectIncorrectQuestionIds(baseFilteredQuestions, sessionAnswers),
+    [baseFilteredQuestions, sessionAnswers]
+  );
+
+  const nextUnansweredIdx = useMemo(
+    () => resolveNextUnansweredQuizIndex(filteredQuestions, currentIdx, sessionAnswers),
+    [filteredQuestions, currentIdx, sessionAnswers]
+  );
+
+  const handleRetryMissedQuestions = () => {
+    if (incorrectQuestionIds.length === 0) return;
+    setRetryOnlyIds(incorrectQuestionIds);
+    setSessionAnswers((prev) => {
+      const next = { ...prev };
+      for (const id of incorrectQuestionIds) {
+        delete next[id];
+      }
+      return next;
+    });
+    setCurrentIdx(0);
+  };
+
   const handleResetAllStats = () => {
+    setRetryOnlyIds(null);
     setSavedStats(DEFAULT_STATS);
     safeLocalStorage.setJSON(QUIZ_STATS_STORAGE_KEY, DEFAULT_STATS);
     onStatsChange?.(DEFAULT_STATS);
@@ -552,7 +592,7 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-3 text-xs tabular-nums">
+          <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
             <span className="font-bold text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
               <Award className="w-4 h-4" />
               <span>
@@ -561,10 +601,37 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
                   : `الجولة: ${sessionScore.correct} / ${sessionScore.answered} صحيح`}
               </span>
             </span>
+            {retryOnlyIds ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setRetryOnlyIds(null);
+                  setCurrentIdx(0);
+                }}
+                className="min-h-[40px] py-1.5 px-3 rounded-lg bg-[#D9B45A]/20 hover:bg-[#D9B45A]/30 border border-[#D9B45A]/50 text-[#8A6418] dark:text-[#D9B45A] font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+              >
+                <span>{isEnglish ? 'Show Full Set' : 'عرض جميع الأسئلة'}</span>
+              </button>
+            ) : (
+              incorrectQuestionIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleRetryMissedQuestions}
+                  className="min-h-[40px] py-1.5 px-3 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-700 dark:text-rose-300 font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>
+                    {isEnglish
+                      ? `Retry Missed (${formatLocalizedDigits(incorrectQuestionIds.length, lang)})`
+                      : `إعادة الأخطاء (${formatLocalizedDigits(incorrectQuestionIds.length, lang)})`}
+                  </span>
+                </button>
+              )
+            )}
             <button
               type="button"
               onClick={handleResetSession}
-              className="min-h-[36px] py-1.5 px-3 rounded-lg bg-white dark:bg-slate-950 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 border border-[#D9B45A]/25 dark:border-slate-800 text-[#3F3A32] dark:text-slate-300 font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              className="min-h-[40px] py-1.5 px-3 rounded-lg bg-white dark:bg-slate-950 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 border border-[#D9B45A]/25 dark:border-slate-800 text-[#3F3A32] dark:text-slate-300 font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>{isEnglish ? 'Reset Session' : 'إعادة الجولة'}</span>
@@ -575,71 +642,185 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
         {/* Filter Controls */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           {/* Category Segmented Controls */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setSelectedCategory('all')}
-              className={`min-h-[36px] py-1.5 px-3 rounded-lg border text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                selectedCategory === 'all'
-                  ? 'bg-[#1F3A6E] border-[#648CD4]/60 text-[#F6EFDD]'
-                  : 'bg-white dark:bg-slate-950 border-[#D9B45A]/25 dark:border-slate-800 text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
-              }`}
-            >
-              {isEnglish
-                ? `All Chapters (${formatLocalizedDigits(TAJWEED_QUIZ.length, lang)})`
-                : `كل الأبواب (${TAJWEED_QUIZ.length})`}
-            </button>
-            {(Object.keys(CATEGORY_LABELS) as QuizCategoryId[]).map((catId) => {
-              const isSelected = selectedCategory === catId;
-              return (
+          {(() => {
+            const orderedCatTabs = ['all', ...(Object.keys(CATEGORY_LABELS) as QuizCategoryId[])] as const;
+            return (
+              <div
+                role="tablist"
+                aria-label={isEnglish ? 'Quiz Chapters' : 'أبواب الاختبار'}
+                className="flex flex-wrap items-center gap-1.5"
+              >
                 <button
-                  key={catId}
+                  id="tajweed-quiz-cat-tab-all"
+                  ref={(el) => {
+                    categoryTabRefs.current.all = el;
+                  }}
                   type="button"
-                  onClick={() => setSelectedCategory(catId)}
-                  className={`min-h-[36px] py-1.5 px-3 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    isSelected
-                      ? 'bg-[#D9B45A]/20 border-[#D9B45A] text-[#8A6418] dark:text-[#D9B45A] font-bold'
-                      : 'bg-white dark:bg-slate-950 border-[#D9B45A]/25 dark:border-slate-800 text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white'
+                  role="tab"
+                  aria-selected={selectedCategory === 'all'}
+                  aria-controls="tajweed-quiz-stage"
+                  tabIndex={selectedCategory === 'all' ? 0 : -1}
+                  onClick={() => setSelectedCategory('all')}
+                  onKeyDown={(e) => {
+                    if (
+                      handleTabListKeyNavigation(
+                        0,
+                        e.key,
+                        orderedCatTabs,
+                        !isEnglish,
+                        (next) => setSelectedCategory(next as QuizCategoryId | 'all'),
+                        categoryTabRefs.current
+                      )
+                    ) {
+                      e.preventDefault();
+                    }
+                  }}
+                  className={`min-h-[40px] py-1.5 px-3 rounded-lg border text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                    selectedCategory === 'all'
+                      ? 'bg-[#1F3A6E] border-[#648CD4]/60 text-[#F6EFDD]'
+                      : 'bg-white dark:bg-slate-950 border-[#D9B45A]/25 dark:border-slate-800 text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
                   }`}
                 >
-                  {CATEGORY_LABELS[catId][lang]}
+                  {isEnglish
+                    ? `All Chapters (${formatLocalizedDigits(TAJWEED_QUIZ.length, lang)})`
+                    : `كل الأبواب (${TAJWEED_QUIZ.length})`}
                 </button>
-              );
-            })}
-          </div>
+                {(Object.keys(CATEGORY_LABELS) as QuizCategoryId[]).map((catId, catIdx) => {
+                  const isSelected = selectedCategory === catId;
+                  return (
+                    <button
+                      key={catId}
+                      id={`tajweed-quiz-cat-tab-${catId}`}
+                      ref={(el) => {
+                        categoryTabRefs.current[catId] = el;
+                      }}
+                      type="button"
+                      role="tab"
+                      aria-selected={isSelected}
+                      aria-controls="tajweed-quiz-stage"
+                      tabIndex={isSelected ? 0 : -1}
+                      onClick={() => setSelectedCategory(catId)}
+                      onKeyDown={(e) => {
+                        if (
+                          handleTabListKeyNavigation(
+                            catIdx + 1,
+                            e.key,
+                            orderedCatTabs,
+                            !isEnglish,
+                            (next) => setSelectedCategory(next as QuizCategoryId | 'all'),
+                            categoryTabRefs.current
+                          )
+                        ) {
+                          e.preventDefault();
+                        }
+                      }}
+                      className={`min-h-[40px] py-1.5 px-3 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                        isSelected
+                          ? 'bg-[#D9B45A]/20 border-[#D9B45A] text-[#8A6418] dark:text-[#D9B45A] font-bold'
+                          : 'bg-white dark:bg-slate-950 border-[#D9B45A]/25 dark:border-slate-800 text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white'
+                      }`}
+                    >
+                      {CATEGORY_LABELS[catId][lang]}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })()}
 
           {/* Type Filter */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setSelectedType('all')}
-              className={`min-h-[34px] py-1.5 px-2.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                selectedType === 'all'
-                  ? 'bg-[#1F3A6E] text-[#F6EFDD]'
-                  : 'text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white'
-              }`}
-            >
-              {isEnglish ? 'All Modes' : 'كل الأنماط'}
-            </button>
-            {(Object.keys(TYPE_LABELS) as TajweedQuizQuestionType[]).map((t) => (
-              <button
-                key={t}
-                type="button"
-                onClick={() => setSelectedType(t)}
-                className={`min-h-[34px] py-1.5 px-2.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                  selectedType === t
-                    ? 'bg-[#1F3A6E] text-[#D9B45A]'
-                    : 'text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white'
-                }`}
+          {(() => {
+            const orderedTypeTabs = ['all', ...(Object.keys(TYPE_LABELS) as TajweedQuizQuestionType[])] as const;
+            return (
+              <div
+                role="tablist"
+                aria-label={isEnglish ? 'Question Formats' : 'أنماط الأسئلة'}
+                className="flex flex-wrap items-center gap-1.5"
               >
-                {TYPE_LABELS[t][lang]}
-              </button>
-            ))}
-          </div>
+                <button
+                  id="tajweed-quiz-type-tab-all"
+                  ref={(el) => {
+                    typeTabRefs.current.all = el;
+                  }}
+                  type="button"
+                  role="tab"
+                  aria-selected={selectedType === 'all'}
+                  aria-controls="tajweed-quiz-stage"
+                  tabIndex={selectedType === 'all' ? 0 : -1}
+                  onClick={() => setSelectedType('all')}
+                  onKeyDown={(e) => {
+                    if (
+                      handleTabListKeyNavigation(
+                        0,
+                        e.key,
+                        orderedTypeTabs,
+                        !isEnglish,
+                        (next) => setSelectedType(next as TajweedQuizQuestionType | 'all'),
+                        typeTabRefs.current
+                      )
+                    ) {
+                      e.preventDefault();
+                    }
+                  }}
+                  className={`min-h-[40px] py-1.5 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                    selectedType === 'all'
+                      ? 'bg-[#1F3A6E] text-[#F6EFDD]'
+                      : 'text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white'
+                  }`}
+                >
+                  {isEnglish ? 'All Modes' : 'كل الأنماط'}
+                </button>
+                {(Object.keys(TYPE_LABELS) as TajweedQuizQuestionType[]).map((t, typeIdx) => {
+                  const isSelected = selectedType === t;
+                  return (
+                    <button
+                      key={t}
+                      id={`tajweed-quiz-type-tab-${t}`}
+                      ref={(el) => {
+                        typeTabRefs.current[t] = el;
+                      }}
+                      type="button"
+                      role="tab"
+                      aria-selected={isSelected}
+                      aria-controls="tajweed-quiz-stage"
+                      tabIndex={isSelected ? 0 : -1}
+                      onClick={() => setSelectedType(t)}
+                      onKeyDown={(e) => {
+                        if (
+                          handleTabListKeyNavigation(
+                            typeIdx + 1,
+                            e.key,
+                            orderedTypeTabs,
+                            !isEnglish,
+                            (next) => setSelectedType(next as TajweedQuizQuestionType | 'all'),
+                            typeTabRefs.current
+                          )
+                        ) {
+                          e.preventDefault();
+                        }
+                      }}
+                      className={`min-h-[40px] py-1.5 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                        isSelected
+                          ? 'bg-[#1F3A6E] text-[#D9B45A]'
+                          : 'text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white'
+                      }`}
+                    >
+                      {TYPE_LABELS[t][lang]}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })()}
         </div>
       </div>
 
       {/* Active Question Card */}
+      <div
+        id="tajweed-quiz-stage"
+        role="tabpanel"
+        aria-labelledby={`tajweed-quiz-cat-tab-${selectedCategory} tajweed-quiz-type-tab-${selectedType}`}
+      >
       {filteredQuestions.length === 0 || !currentQuestion ? (
         <div className="p-8 rounded-2xl bg-[#FBF7EE] dark:bg-slate-900 border border-[#D9B45A]/25 dark:border-slate-800 text-center space-y-3">
           <p className="text-sm text-[#5C5549] dark:text-slate-300">
@@ -653,7 +834,7 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
               setSelectedCategory('all');
               setSelectedType('all');
             }}
-            className="py-2 px-4 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-xs font-bold cursor-pointer"
+            className="min-h-[40px] py-2 px-4 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-xs font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
           >
             {isEnglish ? 'Show All Questions' : 'عرض جميع الأسئلة'}
           </button>
@@ -748,8 +929,9 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
                         <button
                           type="button"
                           disabled={Boolean(currentAnswer)}
+                          aria-pressed={currentAnswer?.chosenWordIndex === wIdx}
                           onClick={() => handleChooseSpotWord(currentQuestion, wIdx)}
-                          className={`inline rounded-lg px-1.5 py-0.5 transition-colors cursor-pointer disabled:cursor-default ${wordClass}`}
+                          className={`inline rounded-lg px-1.5 py-0.5 transition-colors cursor-pointer disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${wordClass}`}
                         >
                           {wordTokens.map((tok, tIdx) => {
                             if (currentAnswer && tok.rule) {
@@ -811,8 +993,9 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
                   {isSpeechSupported && (
                     <button
                       type="button"
+                      aria-pressed={isVoiceActive}
                       onClick={() => handleToggleSpotVoice(currentQuestion)}
-                      className={`min-h-[38px] py-1.5 px-3 rounded-lg border text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                      className={`min-h-[40px] py-1.5 px-3 rounded-lg border text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                         isVoiceActive
                           ? 'bg-[#D9B45A] border-[#8A6418] text-[#1B1A17]'
                           : 'bg-[#FBF7EE] dark:bg-slate-900 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 border-[#D9B45A]/45 text-[#8A6418] dark:text-[#D9B45A]'
@@ -835,8 +1018,9 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
                   {isMicSupported && (
                     <button
                       type="button"
+                      aria-pressed={isRecordingSelf}
                       onClick={handleToggleSelfRecording}
-                      className={`min-h-[38px] py-1.5 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                      className={`min-h-[40px] py-1.5 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                         isRecordingSelf
                           ? 'bg-rose-500/20 border-rose-500/60 text-rose-700 dark:text-rose-200'
                           : 'bg-[#FBF7EE] dark:bg-slate-900 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 border-[#D9B45A]/25 dark:border-slate-700 text-[#1B1A17] dark:text-slate-200'
@@ -859,8 +1043,9 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
                   {recordedAudioUrl && !isRecordingSelf && (
                     <button
                       type="button"
+                      aria-pressed={isPlayingSelfRec}
                       onClick={handleTogglePlaySelfRecording}
-                      className="min-h-[38px] py-1.5 px-3 rounded-lg bg-emerald-600/15 dark:bg-emerald-600/20 border border-emerald-500/45 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600/25 text-xs font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      className="min-h-[40px] py-1.5 px-3 rounded-lg bg-emerald-600/15 dark:bg-emerald-600/20 border border-emerald-500/45 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600/25 text-xs font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       {isPlayingSelfRec ? (
                         <>
@@ -943,8 +1128,9 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
                       return (
                         <button
                           type="button"
+                          aria-pressed={isPlayingAudio}
                           onClick={handlePlayQuestionAudio}
-                          className={`min-h-[40px] py-2 px-4 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+                          className={`min-h-[40px] py-2 px-4 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                             isPlayingAudio
                               ? 'bg-[#D9B45A] text-[#1B1A17]'
                               : 'bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD]'
@@ -971,8 +1157,9 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
 
                     <button
                       type="button"
+                      aria-pressed={playbackRate === 0.75}
                       onClick={() => setPlaybackRate((r) => (r === 1 ? 0.75 : 1))}
-                      className={`min-h-[40px] py-2 px-3 rounded-xl border text-xs font-bold tabular-nums transition-colors cursor-pointer ${
+                      className={`min-h-[40px] py-2 px-3 rounded-xl border text-xs font-bold tabular-nums transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                         playbackRate === 0.75
                           ? 'bg-[#1F3A6E] border-[#648CD4] text-[#D9B45A]'
                           : 'bg-[#FBF7EE] dark:bg-slate-950 border-[#D9B45A]/25 dark:border-slate-700 text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
@@ -1011,8 +1198,9 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
                       key={oIdx}
                       type="button"
                       disabled={Boolean(currentAnswer)}
+                      aria-pressed={isChosen}
                       onClick={() => handleChooseOption(currentQuestion, oIdx)}
-                      className={`min-h-[48px] p-3.5 rounded-xl border text-start text-xs sm:text-sm transition-all flex items-center justify-between gap-2 cursor-pointer disabled:cursor-default ${style}`}
+                      className={`min-h-[48px] p-3.5 rounded-xl border text-start text-xs sm:text-sm transition-all flex items-center justify-between gap-2 cursor-pointer disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${style}`}
                     >
                       <span>{opt}</span>
                       {currentAnswer && isCorrectOpt && (
@@ -1041,18 +1229,18 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
           )}
 
           {/* Navigation Controls */}
-          <div className="flex items-center justify-between gap-3 pt-3 border-t border-[#D9B45A]/20 dark:border-slate-800">
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#D9B45A]/20 dark:border-slate-800">
             <button
               type="button"
               onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
               disabled={currentIdx <= 0}
-              className="min-h-[40px] py-2 px-4 rounded-xl bg-white dark:bg-slate-950 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 disabled:opacity-40 border border-[#D9B45A]/25 dark:border-slate-800 text-xs font-bold text-[#1B1A17] dark:text-slate-200 flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
+              className="min-h-[40px] py-2 px-4 rounded-xl bg-white dark:bg-slate-950 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 disabled:opacity-40 border border-[#D9B45A]/25 dark:border-slate-800 text-xs font-bold text-[#1B1A17] dark:text-slate-200 flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               {isEnglish ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
               <span>{isEnglish ? 'Previous' : 'السؤال السابق'}</span>
             </button>
 
-            <div className="flex items-center gap-1.5 overflow-x-auto max-w-[200px] sm:max-w-md py-1">
+            <div className="flex items-center gap-1.5 overflow-x-auto max-w-[220px] sm:max-w-md py-1">
               {filteredQuestions.map((q, idx) => {
                 const ans = sessionAnswers[q.id];
                 const isCur = idx === currentIdx;
@@ -1060,11 +1248,12 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
                   <button
                     key={q.id}
                     type="button"
+                    aria-current={isCur ? 'step' : undefined}
                     onClick={() => setCurrentIdx(idx)}
                     aria-label={
                       isEnglish ? `Go to question ${idx + 1}` : `الانتقال للسؤال ${idx + 1}`
                     }
-                    className={`w-7 h-7 rounded-lg text-[11px] font-bold tabular-nums shrink-0 transition-colors cursor-pointer ${
+                    className={`min-w-[40px] min-h-[40px] px-2 rounded-lg text-[11px] font-bold tabular-nums shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                       isCur
                         ? 'bg-[#1F3A6E] text-[#F6EFDD] ring-2 ring-[#D9B45A]'
                         : ans
@@ -1080,18 +1269,30 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
               })}
             </div>
 
-            <button
-              type="button"
-              onClick={() => setCurrentIdx((i) => Math.min(filteredQuestions.length - 1, i + 1))}
-              disabled={currentIdx >= filteredQuestions.length - 1}
-              className="min-h-[40px] py-2 px-4 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] disabled:opacity-40 text-xs font-bold text-[#F6EFDD] flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
-            >
-              <span>{isEnglish ? 'Next' : 'السؤال التالي'}</span>
-              {isEnglish ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
-            </button>
+            <div className="flex items-center gap-2">
+              {currentAnswer && nextUnansweredIdx !== null && nextUnansweredIdx !== currentIdx + 1 && (
+                <button
+                  type="button"
+                  onClick={() => setCurrentIdx(nextUnansweredIdx)}
+                  className="min-h-[40px] py-2 px-3 rounded-xl bg-[#EFE6D1] dark:bg-slate-800 hover:bg-[#E4D7BA] dark:hover:bg-slate-700 border border-[#D9B45A]/35 text-xs font-bold text-[#1B1A17] dark:text-[#F6EFDD] cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                >
+                  {isEnglish ? 'Next Unanswered' : 'التالي غير المُجاب'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setCurrentIdx((i) => Math.min(filteredQuestions.length - 1, i + 1))}
+                disabled={currentIdx >= filteredQuestions.length - 1}
+                className="min-h-[40px] py-2 px-4 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] disabled:opacity-40 text-xs font-bold text-[#F6EFDD] flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+              >
+                <span>{isEnglish ? 'Next' : 'السؤال التالي'}</span>
+                {isEnglish ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
+              </button>
+            </div>
           </div>
         </div>
       )}
+      </div>
 
       {/* Saved Chapter Accuracy Summary & Smart Review Suggestion */}
       <div className="p-5 rounded-2xl bg-[#FBF7EE] dark:bg-slate-900 border border-[#D9B45A]/25 dark:border-slate-800 space-y-4">
@@ -1115,7 +1316,7 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
                   setSelectedCategory(weakestCategory.id);
                   setSelectedType('all');
                 }}
-                className="min-h-[36px] py-1.5 px-3 rounded-lg bg-[#D9B45A]/15 hover:bg-[#D9B45A]/25 border border-[#D9B45A]/40 text-xs font-bold text-[#8A6418] dark:text-[#D9B45A] cursor-pointer whitespace-nowrap"
+                className="min-h-[40px] py-1.5 px-3 rounded-lg bg-[#D9B45A]/15 hover:bg-[#D9B45A]/25 border border-[#D9B45A]/40 text-xs font-bold text-[#8A6418] dark:text-[#D9B45A] cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {isEnglish
                   ? `Review Weakest: ${CATEGORY_LABELS[weakestCategory.id][lang]}`
@@ -1125,7 +1326,7 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
             <button
               type="button"
               onClick={handleResetAllStats}
-              className="min-h-[36px] py-1.5 px-3 rounded-lg bg-white dark:bg-slate-950 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 border border-[#D9B45A]/25 dark:border-slate-800 text-xs text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white cursor-pointer whitespace-nowrap"
+              className="min-h-[40px] py-1.5 px-3 rounded-lg bg-white dark:bg-slate-950 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 border border-[#D9B45A]/25 dark:border-slate-800 text-xs text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               {isEnglish ? 'Reset Stats' : 'تصفير السجل'}
             </button>
@@ -1140,8 +1341,9 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
               <button
                 key={catId}
                 type="button"
+                aria-pressed={selectedCategory === catId}
                 onClick={() => setSelectedCategory(catId)}
-                className="p-3.5 rounded-xl bg-white dark:bg-slate-950 hover:bg-[#EFE6D1]/70 dark:hover:bg-slate-900 border border-[#D9B45A]/20 dark:border-slate-800 text-start space-y-2 transition-colors cursor-pointer"
+                className="p-3.5 rounded-xl bg-white dark:bg-slate-950 hover:bg-[#EFE6D1]/70 dark:hover:bg-slate-900 border border-[#D9B45A]/20 dark:border-slate-800 text-start space-y-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <span className="font-bold text-[#1B1A17] dark:text-white truncate">

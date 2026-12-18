@@ -44,6 +44,36 @@ export default defineConfig(() => {
               purpose: 'maskable',
             },
           ],
+          shortcuts: [
+            {
+              name: 'المصحف الشريف',
+              short_name: 'المصحف',
+              description: 'فتح المصحف والقراءة مباشرة',
+              url: '/?tab=mushaf',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'حلقة الحفظ',
+              short_name: 'الحفظ',
+              description: 'المراجعة والتكرار السمعي الذكي',
+              url: '/?tab=memorization',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'الختمة الجماعية',
+              short_name: 'الختمات',
+              description: 'متابعة أجزاء الختمة اليومية',
+              url: '/?tab=khatma',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'المكتبة والسجل',
+              short_name: 'السجل',
+              description: 'إدارة المصحف دون اتصال والنسخ الاحتياطي',
+              url: '/?tab=analytics',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+          ],
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,jpg,webp,svg,woff,woff2}'],
@@ -126,6 +156,20 @@ export default defineConfig(() => {
                 cacheName: 'everyayah-audio-cache',
                 expiration: {
                   maxEntries: 800,
+                  maxAgeSeconds: 60 * 60 * 24 * 90,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /^https:\/\/audio\.qurancdn\.com\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'quran-word-audio-cache',
+                expiration: {
+                  maxEntries: 2000,
                   maxAgeSeconds: 60 * 60 * 24 * 90,
                 },
                 cacheableResponse: {

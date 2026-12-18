@@ -17,6 +17,8 @@ import { normalizeArabicText } from '../utils/arabicNormalize';
 import { safeLocalStorage } from '../utils/safeStorage';
 import { alignUthmaniWithTajweed, getTajweedTokenTooltip, TajweedRuleType } from '../utils/tajweedParser';
 import { formatLocalizedDigits, useLanguage } from '../utils/i18n';
+import { handleTabListKeyNavigation } from '../utils/phase9Helpers';
+import { TAJWEED_ENCYCLOPEDIA_TABS } from '../utils/phase10Helpers';
 import {
   evaluateRecitationAgainstAyah,
   RecitationEvaluationResult,
@@ -86,6 +88,8 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
   const [selectedChapter, setSelectedChapter] = useState<TajweedChapterId | 'all'>('all');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [selectedRuleId, setSelectedRuleId] = useState<string>(TAJWEED_RULES[0].id);
+  const pillarTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const chapterTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   // Mastery tracking per rule
   const [masteredIds, setMasteredIds] = useState<string[]>(() =>
@@ -577,21 +581,47 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
         </div>
 
         {/* 4-Pillar Segmented Navigation */}
-        <div className="flex flex-wrap items-center gap-1.5 bg-[#EFE6D1]/80 dark:bg-slate-950 p-1.5 rounded-xl border border-[#D9B45A]/25 dark:border-slate-800">
+        <div
+          role="tablist"
+          aria-label={isEnglish ? 'Tajweed Encyclopedia Pillars' : 'أقسام موسوعة التجويد'}
+          className="flex flex-wrap items-center gap-1.5 bg-[#EFE6D1]/80 dark:bg-slate-950 p-1.5 rounded-xl border border-[#D9B45A]/25 dark:border-slate-800"
+        >
           {[
-            { id: 'rules', label: isEnglish ? 'Rules Library' : 'مكتبة الأحكام', icon: BookOpen },
-            { id: 'makharij', label: isEnglish ? 'Makharij & Sifat Atlas' : 'أطلس المخارج والصفات', icon: Compass },
-            { id: 'lab', label: isEnglish ? 'Ayah Dissection Lab' : 'مختبر حلّل الآية', icon: FlaskConical },
-            { id: 'quiz', label: isEnglish ? 'Quizzes & Practice' : 'منظومة الاختبارات', icon: HelpCircle },
-          ].map((tab) => {
+            { id: 'rules' as const, label: isEnglish ? 'Rules Library' : 'مكتبة الأحكام', icon: BookOpen },
+            { id: 'makharij' as const, label: isEnglish ? 'Makharij & Sifat Atlas' : 'أطلس المخارج والصفات', icon: Compass },
+            { id: 'lab' as const, label: isEnglish ? 'Ayah Dissection Lab' : 'مختبر حلّل الآية', icon: FlaskConical },
+            { id: 'quiz' as const, label: isEnglish ? 'Quizzes & Practice' : 'منظومة الاختبارات', icon: HelpCircle },
+          ].map((tab, tabIdx) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
             return (
               <button
                 key={tab.id}
+                id={`tajweed-pillar-tab-${tab.id}`}
+                ref={(el) => {
+                  pillarTabRefs.current[tab.id] = el;
+                }}
                 type="button"
-                onClick={() => setActiveTab(tab.id as EncyclopediaTab)}
-                className={`min-h-[40px] flex-1 sm:flex-initial py-2 px-3.5 rounded-lg text-xs font-bold transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                role="tab"
+                aria-selected={isActive}
+                aria-controls={`tajweed-pillar-panel-${tab.id}`}
+                tabIndex={isActive ? 0 : -1}
+                onClick={() => setActiveTab(tab.id)}
+                onKeyDown={(e) => {
+                  if (
+                    handleTabListKeyNavigation(
+                      tabIdx,
+                      e.key,
+                      TAJWEED_ENCYCLOPEDIA_TABS,
+                      !isEnglish,
+                      (next) => setActiveTab(next),
+                      pillarTabRefs.current
+                    )
+                  ) {
+                    e.preventDefault();
+                  }
+                }}
+                className={`min-h-[40px] flex-1 sm:flex-initial py-2 px-3.5 rounded-lg text-xs font-bold transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   isActive
                     ? 'bg-[#1F3A6E] text-[#F6EFDD] border border-[#648CD4]/45 shadow-sm'
                     : 'text-[#4A4338] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-white/60 dark:hover:bg-slate-900'
@@ -639,7 +669,7 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
                 key={item.step}
                 type="button"
                 onClick={item.onClick}
-                className={`p-2.5 rounded-xl border text-start transition-all flex items-start gap-2.5 cursor-pointer ${
+                className={`min-h-[44px] p-2.5 rounded-xl border text-start transition-all flex items-start gap-2.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   isCurrent
                     ? 'bg-[#1F3A6E] text-[#F6EFDD] border-[#D9B45A]/60 shadow-sm'
                     : isPassed
@@ -672,7 +702,12 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
 
       {/* SECTION 1: PHASE 1 — ORDERED INTERACTIVE RULES LIBRARY */}
       {activeTab === 'rules' && (
-        <div className="space-y-5">
+        <div
+          id="tajweed-pillar-panel-rules"
+          role="tabpanel"
+          aria-labelledby="tajweed-pillar-tab-rules"
+          className="space-y-5"
+        >
           {/* Search & Chapter Filter Bar */}
           <div className="p-4 rounded-2xl bg-[#FBF7EE] dark:bg-slate-900 border border-[#D9B45A]/25 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div className="relative flex-1 max-w-md">
@@ -686,56 +721,115 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
                     ? 'Search by rule name or letter (e.g. ق, ب, Madd, Iqlab)...'
                     : 'ابحث باسم الحكم أو الحرف (مثل: ق، ب، مد، إقلاب)...'
                 }
-                className="w-full min-h-[42px] py-2 ps-9 pe-8 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-xs sm:text-sm text-[#1B1A17] dark:text-white placeholder:text-[#7D7466] dark:placeholder:text-slate-500 focus:outline-none focus:border-[#D9B45A]"
+                aria-label={isEnglish ? 'Search Tajweed rules' : 'البحث في أحكام التجويد'}
+                className="w-full min-h-[42px] py-2 ps-9 pe-11 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-xs sm:text-sm text-[#1B1A17] dark:text-white placeholder:text-[#7D7466] dark:placeholder:text-slate-500 focus:outline-none focus:border-[#D9B45A] focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               />
               {searchTerm && (
                 <button
                   type="button"
                   onClick={() => setSearchTerm('')}
                   aria-label={isEnglish ? 'Clear search' : 'مسح البحث'}
-                  className="p-1 text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white absolute end-2 top-1/2 -translate-y-1/2 cursor-pointer"
+                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white absolute end-1 top-1/2 -translate-y-1/2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setSelectedChapter('all')}
-                className={`min-h-[36px] py-1.5 px-3 rounded-lg border text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  selectedChapter === 'all'
-                    ? 'bg-[#1F3A6E] border-[#648CD4]/60 text-[#F6EFDD]'
-                    : 'bg-white dark:bg-slate-950 border-[#D9B45A]/25 dark:border-slate-800 text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
-                }`}
-              >
-                {isEnglish
-                  ? `All Chapters (${formatLocalizedDigits(TAJWEED_RULES.length, lang)})`
-                  : `جميع الأبواب (${TAJWEED_RULES.length})`}
-              </button>
-              {TAJWEED_CHAPTERS.map((chap) => {
-                const isSelected = selectedChapter === chap.id;
-                return (
+            {(() => {
+              const orderedChapterTabs = ['all', ...TAJWEED_CHAPTERS.map((c) => c.id)] as const;
+              return (
+                <div
+                  role="tablist"
+                  aria-label={isEnglish ? 'Tajweed Rule Chapters' : 'أبواب أحكام التجويد'}
+                  className="flex flex-wrap items-center gap-1.5"
+                >
                   <button
-                    key={chap.id}
+                    id="tajweed-chapter-tab-all"
+                    ref={(el) => {
+                      chapterTabRefs.current.all = el;
+                    }}
                     type="button"
-                    onClick={() => setSelectedChapter(chap.id)}
-                    className={`min-h-[36px] py-1.5 px-3 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      isSelected
-                        ? 'bg-[#D9B45A]/20 border-[#D9B45A] text-[#8A6418] dark:text-[#D9B45A] font-bold'
-                        : 'bg-white dark:bg-slate-950 border-[#D9B45A]/25 dark:border-slate-800 text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white'
+                    role="tab"
+                    aria-selected={selectedChapter === 'all'}
+                    aria-controls="tajweed-rules-tabpanel"
+                    tabIndex={selectedChapter === 'all' ? 0 : -1}
+                    onClick={() => setSelectedChapter('all')}
+                    onKeyDown={(e) => {
+                      if (
+                        handleTabListKeyNavigation(
+                          0,
+                          e.key,
+                          orderedChapterTabs,
+                          !isEnglish,
+                          (next) => setSelectedChapter(next as TajweedChapterId | 'all'),
+                          chapterTabRefs.current
+                        )
+                      ) {
+                        e.preventDefault();
+                      }
+                    }}
+                    className={`min-h-[40px] py-1.5 px-3 rounded-lg border text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                      selectedChapter === 'all'
+                        ? 'bg-[#1F3A6E] border-[#648CD4]/60 text-[#F6EFDD]'
+                        : 'bg-white dark:bg-slate-950 border-[#D9B45A]/25 dark:border-slate-800 text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
                     }`}
                   >
-                    {getTajweedChapterTitle(chap, lang)}
+                    {isEnglish
+                      ? `All Chapters (${formatLocalizedDigits(TAJWEED_RULES.length, lang)})`
+                      : `جميع الأبواب (${TAJWEED_RULES.length})`}
                   </button>
-                );
-              })}
-            </div>
+                  {TAJWEED_CHAPTERS.map((chap, chapIdx) => {
+                    const isSelected = selectedChapter === chap.id;
+                    return (
+                      <button
+                        key={chap.id}
+                        id={`tajweed-chapter-tab-${chap.id}`}
+                        ref={(el) => {
+                          chapterTabRefs.current[chap.id] = el;
+                        }}
+                        type="button"
+                        role="tab"
+                        aria-selected={isSelected}
+                        aria-controls="tajweed-rules-tabpanel"
+                        tabIndex={isSelected ? 0 : -1}
+                        onClick={() => setSelectedChapter(chap.id)}
+                        onKeyDown={(e) => {
+                          if (
+                            handleTabListKeyNavigation(
+                              chapIdx + 1,
+                              e.key,
+                              orderedChapterTabs,
+                              !isEnglish,
+                              (next) => setSelectedChapter(next as TajweedChapterId | 'all'),
+                              chapterTabRefs.current
+                            )
+                          ) {
+                            e.preventDefault();
+                          }
+                        }}
+                        className={`min-h-[40px] py-1.5 px-3 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                          isSelected
+                            ? 'bg-[#D9B45A]/20 border-[#D9B45A] text-[#8A6418] dark:text-[#D9B45A] font-bold'
+                            : 'bg-white dark:bg-slate-950 border-[#D9B45A]/25 dark:border-slate-800 text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white'
+                        }`}
+                      >
+                        {getTajweedChapterTitle(chap, lang)}
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })()}
           </div>
 
           {/* Two-Zone Library Grid */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div
+            id="tajweed-rules-tabpanel"
+            role="tabpanel"
+            aria-labelledby={`tajweed-chapter-tab-${selectedChapter}`}
+            className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start"
+          >
             {/* Categorized Rules Sidebar (4 cols) */}
             <div className="lg:col-span-4 space-y-4">
               {filteredRules.length === 0 ? (
@@ -751,7 +845,7 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
                       setSearchTerm('');
                       setSelectedChapter('all');
                     }}
-                    className="py-1.5 px-3.5 rounded-lg bg-[#1F3A6E] text-[#F6EFDD] text-xs font-bold cursor-pointer"
+                    className="min-h-[40px] py-2 px-4 rounded-xl bg-[#1F3A6E] text-[#F6EFDD] text-xs font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     {isEnglish ? 'Show All Rules' : 'عرض كل الأحكام'}
                   </button>
@@ -782,8 +876,9 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
                             <button
                               key={rule.id}
                               type="button"
+                              aria-pressed={isSelected}
                               onClick={() => setSelectedRuleId(rule.id)}
-                              className={`w-full text-start p-3.5 rounded-xl border transition-colors flex items-center justify-between gap-2 cursor-pointer ${
+                              className={`w-full min-h-[44px] text-start p-3.5 rounded-xl border transition-colors flex items-center justify-between gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                                 isSelected
                                   ? 'bg-[#1F3A6E] dark:bg-[#1F3A6E]/55 border-[#D9B45A] ring-1 ring-[#D9B45A]/45 text-[#F6EFDD]'
                                   : 'bg-[#FBF7EE] dark:bg-slate-900/60 border-[#D9B45A]/25 dark:border-slate-800 hover:border-[#D9B45A]/55 dark:hover:border-slate-700 text-[#1B1A17] dark:text-white'
@@ -853,8 +948,9 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
 
                 <button
                   type="button"
+                  aria-pressed={masteredIds.includes(selectedRule.id)}
                   onClick={() => handleToggleMastered(selectedRule.id)}
-                  className={`min-h-[40px] py-2 px-3.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`min-h-[40px] py-2 px-3.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                     masteredIds.includes(selectedRule.id)
                       ? 'bg-emerald-600 border-emerald-500 text-white'
                       : 'bg-white dark:bg-slate-950 border-[#D9B45A]/30 dark:border-slate-700 text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
@@ -918,11 +1014,12 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
                             <button
                               key={opt}
                               type="button"
+                              aria-pressed={selectedBeatCount === opt}
                               onClick={() => {
                                 stopBeatSimulator();
                                 setSelectedBeatCount(opt);
                               }}
-                              className={`px-2.5 py-1 rounded text-xs font-bold tabular-nums cursor-pointer ${
+                              className={`min-w-[40px] min-h-[40px] px-2.5 py-1 rounded text-xs font-bold tabular-nums cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                                 selectedBeatCount === opt
                                   ? 'bg-[#1F3A6E] text-[#F6EFDD]'
                                   : 'text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white'
@@ -936,8 +1033,9 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
 
                       <button
                         type="button"
+                        aria-pressed={isBeatRunning}
                         onClick={handleToggleBeatSimulator}
-                        className={`min-h-[36px] py-1.5 px-3.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                        className={`min-h-[40px] py-1.5 px-3.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                           isBeatRunning
                             ? 'bg-[#D9B45A] text-[#1B1A17]'
                             : 'bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD]'
@@ -1001,8 +1099,9 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
                     {selectedRule.ruleTypes.length > 0 && (
                       <button
                         type="button"
+                        aria-pressed={isolateRuleColors}
                         onClick={() => setIsolateRuleColors((prev) => !prev)}
-                        className={`min-h-[36px] py-1.5 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                        className={`min-h-[40px] py-1.5 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                           isolateRuleColors
                             ? 'bg-[#1F3A6E] border-[#648CD4] text-[#F6EFDD]'
                             : 'bg-white dark:bg-slate-950 border-[#D9B45A]/25 dark:border-slate-800 text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
@@ -1019,8 +1118,9 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
 
                     <button
                       type="button"
+                      aria-pressed={playbackRate === 0.75}
                       onClick={() => setPlaybackRate((r) => (r === 1 ? 0.75 : 1))}
-                      className={`min-h-[36px] py-1.5 px-2.5 rounded-lg border text-xs font-bold tabular-nums cursor-pointer whitespace-nowrap ${
+                      className={`min-h-[40px] py-1.5 px-3 rounded-lg border text-xs font-bold tabular-nums cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                         playbackRate === 0.75
                           ? 'bg-[#1F3A6E] border-[#648CD4] text-[#D9B45A]'
                           : 'bg-white dark:bg-slate-950 border-[#D9B45A]/25 dark:border-slate-800 text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
@@ -1073,10 +1173,11 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
                             {isSpeechSupported && (
                               <button
                                 type="button"
+                                aria-pressed={isPracticingThis}
                                 onClick={() =>
                                   handleToggleVoicePractice(exAudioKey, ex.uthmani)
                                 }
-                                className={`min-h-[36px] py-1 px-3 rounded-lg border text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                                className={`min-h-[40px] py-1.5 px-3 rounded-lg border text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                                   isPracticingThis
                                     ? 'bg-[#D9B45A] border-[#8A6418] text-[#1B1A17]'
                                     : 'bg-[#FBF7EE] dark:bg-slate-900 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 border-[#D9B45A]/45 text-[#8A6418] dark:text-[#D9B45A]'
@@ -1099,8 +1200,9 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
                             {isMicSupported && (
                               <button
                                 type="button"
+                                aria-pressed={isRecordingThis}
                                 onClick={() => handleToggleSelfRecording(exAudioKey)}
-                                className={`min-h-[36px] py-1 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                                className={`min-h-[40px] py-1.5 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                                   isRecordingThis
                                     ? 'bg-rose-500/20 border-rose-500/60 text-rose-700 dark:text-rose-200'
                                     : 'bg-[#FBF7EE] dark:bg-slate-900 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 border-[#D9B45A]/25 dark:border-slate-700 text-[#1B1A17] dark:text-slate-200'
@@ -1123,8 +1225,9 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
                             {recordedUrl && !isRecordingThis && (
                               <button
                                 type="button"
+                                aria-pressed={isPlayingSelf}
                                 onClick={() => handleTogglePlaySelfRecording(exAudioKey)}
-                                className="min-h-[36px] py-1 px-2.5 rounded-lg bg-emerald-600/15 dark:bg-emerald-600/20 border border-emerald-500/45 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600/25 text-xs font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                className="min-h-[40px] py-1.5 px-3 rounded-lg bg-emerald-600/15 dark:bg-emerald-600/20 border border-emerald-500/45 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600/25 text-xs font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                               >
                                 {isPlayingSelf ? (
                                   <>
@@ -1142,6 +1245,7 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
 
                             <button
                               type="button"
+                              aria-pressed={isPlayingThis}
                               onClick={() =>
                                 handleToggleExampleAudio(
                                   exAudioKey,
@@ -1149,7 +1253,7 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
                                   ex.ayahNumber
                                 )
                               }
-                              className={`min-h-[36px] py-1 px-3 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                              className={`min-h-[40px] py-1.5 px-3 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                                 isPlayingThis
                                   ? 'bg-[#D9B45A] text-[#1B1A17]'
                                   : 'bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD]'
@@ -1172,7 +1276,7 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
                               <button
                                 type="button"
                                 onClick={() => onNavigateToAyah(ex.surahNumber, ex.ayahNumber)}
-                                className="min-h-[36px] py-1 px-2.5 rounded-lg bg-[#FBF7EE] dark:bg-slate-900 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 border border-[#D9B45A]/25 dark:border-slate-700 text-xs text-[#1B1A17] dark:text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                className="min-h-[40px] py-1.5 px-3 rounded-lg bg-[#FBF7EE] dark:bg-slate-900 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 border border-[#D9B45A]/25 dark:border-slate-700 text-xs text-[#1B1A17] dark:text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                               >
                                 <span>{isEnglish ? 'In Mus’haf' : 'في المصحف'}</span>
                                 <ExternalLink className="w-3 h-3 text-[#5C5549] dark:text-slate-400" />
@@ -1197,6 +1301,7 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
                               <React.Fragment key={wIdx}>
                                 <button
                                   type="button"
+                                  aria-pressed={isWordSelected}
                                   onClick={() =>
                                     setInspectedWord((prev) =>
                                       prev &&
@@ -1206,7 +1311,7 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
                                         : { exampleIndex: exIdx, wordIndex: wIdx }
                                     )
                                   }
-                                  className={`inline cursor-pointer rounded px-0.5 transition-colors ${
+                                  className={`inline cursor-pointer rounded px-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                                     isWordSelected
                                       ? 'bg-[#D9B45A]/25 ring-1 ring-[#D9B45A]'
                                       : isWordMatchedByVoice
@@ -1336,7 +1441,7 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setInspectedWord(null)}
-                                className="text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white cursor-pointer"
+                                className="min-h-[40px] px-2.5 rounded-lg flex items-center justify-center text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                               >
                                 {isEnglish ? 'Close' : 'إغلاق'}
                               </button>
@@ -1418,19 +1523,39 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
       )}
 
       {/* SECTION 2: PHASE 2A — INTERACTIVE MAKHARIJ & QUALITIES ATLAS */}
-      {activeTab === 'makharij' && <MakharijAtlas />}
+      {activeTab === 'makharij' && (
+        <div
+          id="tajweed-pillar-panel-makharij"
+          role="tabpanel"
+          aria-labelledby="tajweed-pillar-tab-makharij"
+        >
+          <MakharijAtlas />
+        </div>
+      )}
 
       {/* SECTION 3: PHASE 2B — LIVE AYAH TAJWEED DISSECTION LAB */}
       {activeTab === 'lab' && (
-        <AyahTajweedLab
-          selectedReciter={selectedReciter}
-          onNavigateToAyah={onNavigateToAyah}
-        />
+        <div
+          id="tajweed-pillar-panel-lab"
+          role="tabpanel"
+          aria-labelledby="tajweed-pillar-tab-lab"
+        >
+          <AyahTajweedLab
+            selectedReciter={selectedReciter}
+            onNavigateToAyah={onNavigateToAyah}
+          />
+        </div>
       )}
 
       {/* SECTION 4: PHASE 3 — MULTI-MODE GRADED QUIZ HUB */}
       {activeTab === 'quiz' && (
-        <TajweedQuizHub selectedReciter={selectedReciter} onPauseAudio={onPauseAudio} />
+        <div
+          id="tajweed-pillar-panel-quiz"
+          role="tabpanel"
+          aria-labelledby="tajweed-pillar-tab-quiz"
+        >
+          <TajweedQuizHub selectedReciter={selectedReciter} onPauseAudio={onPauseAudio} />
+        </div>
       )}
     </div>
   );

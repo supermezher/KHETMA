@@ -346,9 +346,10 @@ export const CircularGlassDock: React.FC<CircularGlassDockProps> = ({
           type="button"
           onClick={primaryCta.onClick}
           onContextMenu={primaryCta.onContextMenu}
+          aria-pressed={primaryCta.isActive}
           aria-label={primaryCta.ariaLabel || primaryCta.title}
           title={primaryCta.title}
-          className={`w-[20%] min-w-[64px] max-w-[82px] shrink-0 min-h-[50px] rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+          className={`w-[20%] min-w-[64px] max-w-[82px] shrink-0 min-h-[50px] rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
             primaryCta.isActive
               ? isLightSurface
                 ? 'bg-[#1F3A6E] text-[#F6EFDD]'
@@ -372,7 +373,7 @@ export const CircularGlassDock: React.FC<CircularGlassDockProps> = ({
           onClick={() => stepCircularDial(-1)}
           aria-label={prevLabel || t('الأدوات السابقة', 'Previous tools')}
           title={prevLabel || t('الأدوات السابقة', 'Previous tools')}
-          className="hidden sm:flex shrink-0 w-7 min-h-[44px] items-center justify-center rounded-xl opacity-65 hover:opacity-100 hover:bg-current/5 transition-opacity cursor-pointer"
+          className="hidden sm:flex shrink-0 min-w-[40px] min-h-[44px] items-center justify-center rounded-xl opacity-75 hover:opacity-100 hover:bg-current/5 transition-opacity cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
         >
           {dir === 'rtl' ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
         </button>
@@ -430,6 +431,7 @@ export const CircularGlassDock: React.FC<CircularGlassDockProps> = ({
                 type="button"
                 disabled={!slot.isInteractive}
                 aria-hidden={!slot.isInteractive}
+                aria-current={item.isActive ? 'page' : undefined}
                 tabIndex={slot.isInteractive ? 0 : -1}
                 onClick={(e) => {
                   cancelItemLongPress();
@@ -449,7 +451,7 @@ export const CircularGlassDock: React.FC<CircularGlassDockProps> = ({
                   transform: `translate3d(${dir === 'rtl' ? -slot.slotPosition * 100 : slot.slotPosition * 100}%, 0, 0) scale(${slot.scale})`,
                   opacity: slot.opacity,
                 }}
-                className={`absolute top-0 bottom-0 ${dir === 'rtl' ? 'right-0' : 'left-0'} w-1/4 px-0.5 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-colors will-change-transform ${
+                className={`absolute top-0 bottom-0 ${dir === 'rtl' ? 'right-0' : 'left-0'} w-1/4 px-0.5 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-colors will-change-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   slot.isInteractive ? 'cursor-pointer' : 'pointer-events-none'
                 } ${
                   item.isActive
@@ -472,7 +474,7 @@ export const CircularGlassDock: React.FC<CircularGlassDockProps> = ({
           onClick={() => stepCircularDial(1)}
           aria-label={nextLabel || t('المزيد من الأدوات', 'Next tools')}
           title={nextLabel || t('المزيد من الأدوات', 'Next tools')}
-          className="hidden sm:flex shrink-0 w-7 min-h-[44px] items-center justify-center rounded-xl opacity-65 hover:opacity-100 hover:bg-current/5 transition-opacity cursor-pointer"
+          className="hidden sm:flex shrink-0 min-w-[40px] min-h-[44px] items-center justify-center rounded-xl opacity-75 hover:opacity-100 hover:bg-current/5 transition-opacity cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
         >
           {dir === 'rtl' ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
         </button>
@@ -487,7 +489,7 @@ export const CircularGlassDock: React.FC<CircularGlassDockProps> = ({
               onClick={onCustomize}
               aria-label={t('تخصيص وترتيب الشريط', 'Customize & reorder dock')}
               title={t('تخصيص وترتيب أقسام الشريط الدائري', 'Customize & reorder dock sections')}
-              className={`min-h-[26px] px-2.5 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold flex items-center gap-1.5 border transition-all cursor-pointer shrink-0 shadow-xs ${
+              className={`min-h-[32px] px-2.5 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold flex items-center gap-1.5 border transition-all cursor-pointer shrink-0 shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                 isLightSurface
                   ? 'bg-[#EFE6D1]/90 hover:bg-[#E4D7BA] border-[#8A6418]/25 text-[#1B1A17]'
                   : 'bg-slate-800/90 hover:bg-slate-700 border-[#D9B45A]/35 text-[#D9B45A]'
@@ -509,11 +511,12 @@ export const CircularGlassDock: React.FC<CircularGlassDockProps> = ({
                   key={waveIdx}
                   type="button"
                   onClick={() => jumpDialToWave(waveIdx)}
+                  aria-current={isActive ? 'true' : undefined}
                   aria-label={t(
                     `مجموعة أدوات ${formatLocalizedDigits(waveIdx + 1, lang)} من ${formatLocalizedDigits(dialWaveCount, lang)}`,
                     `Tool group ${waveIdx + 1} of ${dialWaveCount}`
                   )}
-                  className="px-2 py-1 flex items-center justify-center cursor-pointer"
+                  className="min-w-[32px] min-h-[32px] px-2 py-1 flex items-center justify-center rounded-lg cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <span
                     className={`block h-[2.5px] rounded-full transition-all duration-200 ${

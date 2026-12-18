@@ -26,6 +26,7 @@ import {
   drawCoverImage,
   detectSupportedVideoFormat,
 } from '../utils/ayahCardHelpers';
+import { useModalFocusTrap } from '../utils/phase3Helpers';
 
 // Static ES imports for Vite bundling without CORS taint (optimized WebP)
 import dawnSkyImg from '../assets/images/nature_dawn_sky_1794694801473.webp';
@@ -342,17 +343,9 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
     setPreviewError(null);
   }, [reciterId, ayah?.overallNumber, surahNumber, stopAudioPreview]);
 
-  // Close on Escape key
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  // Trap keyboard focus inside card studio & restore trigger focus on close
+  const dialogCardRef = useRef<HTMLDivElement | null>(null);
+  useModalFocusTrap(isOpen && Boolean(ayah), dialogCardRef, onClose);
 
   const drawCardFrame = useCallback(
     (
@@ -1092,7 +1085,10 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
       aria-labelledby="social-share-title"
       className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/55 dark:bg-black/85 backdrop-blur-md animate-in fade-in duration-200"
     >
-      <div className="relative w-full max-w-6xl max-h-[94vh] bg-[#FBF7EE] dark:bg-[#10161f] border border-[#8A6418]/30 dark:border-slate-800 rounded-2xl shadow-2xl flex flex-col md:flex-row overflow-hidden">
+      <div
+        ref={dialogCardRef}
+        className="relative w-full max-w-6xl max-h-[94vh] bg-[#FBF7EE] dark:bg-[#10161f] border border-[#8A6418]/30 dark:border-slate-800 rounded-2xl shadow-2xl flex flex-col md:flex-row overflow-hidden"
+      >
         {/* Controls Studio Sidebar */}
         <div className="w-full md:w-[370px] shrink-0 p-4 sm:p-5 border-b md:border-b-0 md:border-e border-[#E3D9C3] dark:border-slate-800 bg-[#FBF7EE] dark:bg-[#10161f] flex flex-col gap-4 overflow-y-auto max-h-[52vh] md:max-h-[94vh]">
           {/* Header */}
@@ -1105,7 +1101,7 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
               type="button"
               onClick={onClose}
               aria-label={isEnglish ? 'Close card studio' : 'إغلاق استوديو البطاقات'}
-              className="p-1.5 rounded-lg text-[#5E584E] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-[#5E584E] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               <X className="w-4 h-4" />
             </button>
@@ -1126,8 +1122,9 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
                 <button
                   key={ratio.id}
                   type="button"
+                  aria-pressed={aspectRatio === ratio.id}
                   onClick={() => setAspectRatio(ratio.id as CardAspectRatio)}
-                  className={`py-2 px-2 text-[11px] rounded-xl font-semibold border transition-all whitespace-nowrap cursor-pointer ${
+                  className={`min-h-[40px] py-2 px-2 text-[11px] rounded-xl font-semibold border transition-all whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                     aspectRatio === ratio.id
                       ? 'bg-[#1F3A6E] border-[#8A6418] dark:border-[#D9B45A] text-[#FBF7EE] dark:text-[#F6EFDD]'
                       : 'border-[#D4C7AE] dark:border-slate-800 bg-[#F6EFDD] dark:bg-slate-900 text-[#5E584E] dark:text-slate-400 hover:border-[#8A6418]/50 dark:hover:border-slate-700 hover:text-[#1B1A17] dark:hover:text-slate-200'
@@ -1149,7 +1146,7 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="text-[11px] text-[#1F3A6E] dark:text-[#D9B45A] hover:underline font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                className="min-h-[40px] px-2.5 rounded-lg text-[11px] text-[#1F3A6E] dark:text-[#D9B45A] hover:underline font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <Upload className="w-3 h-3" />
                 <span>{isEnglish ? 'Custom Photo' : 'صورة مخصصة'}</span>
@@ -1171,8 +1168,9 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
                   <button
                     key={preset.id}
                     type="button"
+                    aria-pressed={isSelected}
                     onClick={() => setTheme(preset.id)}
-                    className={`relative h-14 rounded-xl border overflow-hidden transition-all cursor-pointer group ${
+                    className={`relative h-14 rounded-xl border overflow-hidden transition-all cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                       isSelected
                         ? 'ring-2 ring-[#8A6418] dark:ring-[#D9B45A] border-[#1F3A6E] dark:border-white/60'
                         : 'border-[#D4C7AE] dark:border-slate-800 hover:border-[#8A6418]/60 dark:hover:border-slate-600'
@@ -1203,8 +1201,9 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
               <div className="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-[#1F3A6E]/10 dark:bg-[#1F3A6E]/35 border border-[#1F3A6E]/30 dark:border-[#648CD4]/35 text-[11px]">
                 <button
                   type="button"
+                  aria-pressed={theme === 'custom'}
                   onClick={() => setTheme('custom')}
-                  className="text-[#1F3A6E] dark:text-[#D9B45A] font-semibold hover:underline cursor-pointer"
+                  className="min-h-[40px] px-1.5 rounded-lg text-[#1F3A6E] dark:text-[#D9B45A] font-semibold hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   {theme === 'custom'
                     ? isEnglish
@@ -1218,9 +1217,9 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
                   type="button"
                   onClick={handleClearCustomImage}
                   aria-label={isEnglish ? 'Remove custom photo' : 'إزالة الصورة المخصصة'}
-                  className="text-rose-600 dark:text-rose-400 hover:text-rose-500 p-1 cursor-pointer"
+                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-rose-600 dark:text-rose-400 hover:text-rose-500 hover:bg-rose-500/10 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
+                  <Trash2 className="w-4 h-4" />
                 </button>
               </div>
             )}
@@ -1238,8 +1237,9 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
                 min={10}
                 max={85}
                 value={overlayOpacity}
+                aria-label={isEnglish ? 'Backdrop Dimming Scrim' : 'تعتيم الخلفية لوضوح الخط'}
                 onChange={(e) => setOverlayOpacity(Number(e.target.value))}
-                className="w-full accent-[#1F3A6E] dark:accent-[#D9B45A] h-1.5 bg-[#E3D9C3] dark:bg-slate-800 rounded-lg cursor-pointer"
+                className="w-full accent-[#1F3A6E] dark:accent-[#D9B45A] h-2 bg-[#E3D9C3] dark:bg-slate-800 rounded-lg cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               />
             </div>
           </div>
@@ -1254,8 +1254,9 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
             <div className="grid grid-cols-2 gap-1.5 text-[11px]">
               <button
                 type="button"
+                aria-pressed={autoFitFont}
                 onClick={() => setAutoFitFont((v) => !v)}
-                className={`py-2 px-2.5 rounded-xl border font-medium text-start flex items-center justify-between cursor-pointer transition-colors ${
+                className={`min-h-[40px] py-2 px-2.5 rounded-xl border font-medium text-start flex items-center justify-between cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   autoFitFont
                     ? 'bg-[#1F3A6E] border-[#1F3A6E] dark:bg-[#1F3A6E]/55 dark:border-[#648CD4]/55 text-[#FBF7EE] dark:text-[#F6EFDD]'
                     : 'bg-[#F6EFDD] dark:bg-slate-900 border-[#D4C7AE] dark:border-slate-800 text-[#5E584E] dark:text-slate-400'
@@ -1267,8 +1268,9 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
 
               <button
                 type="button"
+                aria-pressed={highlightAllah}
                 onClick={() => setHighlightAllah((v) => !v)}
-                className={`py-2 px-2.5 rounded-xl border font-medium text-start flex items-center justify-between cursor-pointer transition-colors ${
+                className={`min-h-[40px] py-2 px-2.5 rounded-xl border font-medium text-start flex items-center justify-between cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   highlightAllah
                     ? 'bg-[#8A6418]/15 border-[#8A6418]/60 dark:bg-[#D9B45A]/15 dark:border-[#D9B45A]/50 text-[#6F4E0E] dark:text-[#F6EFDD]'
                     : 'bg-[#F6EFDD] dark:bg-slate-900 border-[#D4C7AE] dark:border-slate-800 text-[#5E584E] dark:text-slate-400'
@@ -1280,8 +1282,9 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
 
               <button
                 type="button"
+                aria-pressed={showGlassPanel}
                 onClick={() => setShowGlassPanel((v) => !v)}
-                className={`py-2 px-2.5 rounded-xl border font-medium text-start flex items-center justify-between cursor-pointer transition-colors ${
+                className={`min-h-[40px] py-2 px-2.5 rounded-xl border font-medium text-start flex items-center justify-between cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   showGlassPanel
                     ? 'bg-[#1F3A6E] border-[#1F3A6E] dark:bg-[#1F3A6E]/55 dark:border-[#648CD4]/55 text-[#FBF7EE] dark:text-[#F6EFDD]'
                     : 'bg-[#F6EFDD] dark:bg-slate-900 border-[#D4C7AE] dark:border-slate-800 text-[#5E584E] dark:text-slate-400'
@@ -1293,8 +1296,9 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
 
               <button
                 type="button"
+                aria-pressed={showOrnament}
                 onClick={() => setShowOrnament((v) => !v)}
-                className={`py-2 px-2.5 rounded-xl border font-medium text-start flex items-center justify-between cursor-pointer transition-colors ${
+                className={`min-h-[40px] py-2 px-2.5 rounded-xl border font-medium text-start flex items-center justify-between cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   showOrnament
                     ? 'bg-[#1F3A6E] border-[#1F3A6E] dark:bg-[#1F3A6E]/55 dark:border-[#648CD4]/55 text-[#FBF7EE] dark:text-[#F6EFDD]'
                     : 'bg-[#F6EFDD] dark:bg-slate-900 border-[#D4C7AE] dark:border-slate-800 text-[#5E584E] dark:text-slate-400'
@@ -1318,8 +1322,9 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
                   min={24}
                   max={64}
                   value={manualFontSize}
+                  aria-label={isEnglish ? 'Manual Font Size' : 'حجم الخط اليدوي'}
                   onChange={(e) => setManualFontSize(Number(e.target.value))}
-                  className="w-full accent-[#1F3A6E] dark:accent-[#D9B45A] h-1.5 bg-[#E3D9C3] dark:bg-slate-800 rounded-lg cursor-pointer"
+                  className="w-full accent-[#1F3A6E] dark:accent-[#D9B45A] h-2 bg-[#E3D9C3] dark:bg-slate-800 rounded-lg cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 />
               </div>
             )}
@@ -1328,14 +1333,15 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
           {/* 4. Tadabbur Reflection / Translation & QR Deep Link */}
           <div className="space-y-2 pt-1 border-t border-[#E3D9C3] dark:border-slate-800/80">
             <div className="flex items-center justify-between">
-              <label className="text-[11px] font-semibold text-[#1B1A17] dark:text-slate-300">
+              <label htmlFor="share-include-tafsir" className="text-[11px] font-semibold text-[#1B1A17] dark:text-slate-300 cursor-pointer">
                 {initialReflectionLabel || (isEnglish ? 'Reflection / Tafsir Note' : 'ومضة تدبرية / تفسير')}
               </label>
               <input
+                id="share-include-tafsir"
                 type="checkbox"
                 checked={includeTafsir}
                 onChange={(e) => setIncludeTafsir(e.target.checked)}
-                className="accent-[#1F3A6E] dark:accent-[#D9B45A] w-4 h-4 rounded cursor-pointer"
+                className="accent-[#1F3A6E] dark:accent-[#D9B45A] w-5 h-5 rounded cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               />
             </div>
 
@@ -1345,12 +1351,13 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
                 dir={initialReflectionDir}
                 value={customReflection}
                 onChange={(e) => setCustomReflection(e.target.value)}
+                aria-label={initialReflectionLabel || (isEnglish ? 'Reflection / Tafsir Note' : 'ومضة تدبرية / تفسير')}
                 placeholder={
                   isEnglish
                     ? 'Write a brief reflection or keep the Tafsir note...'
                     : 'اكتب ومضة تدبرية قصيرة أو اترك التفسير الميسر...'
                 }
-                className={`w-full rounded-xl bg-[#F6EFDD] dark:bg-slate-900 border border-[#D4C7AE] dark:border-slate-800 focus:border-[#8A6418] dark:focus:border-[#D9B45A] outline-none p-2 text-xs text-[#1B1A17] dark:text-slate-200 leading-relaxed resize-none ${
+                className={`w-full rounded-xl bg-[#F6EFDD] dark:bg-slate-900 border border-[#D4C7AE] dark:border-slate-800 focus:border-[#8A6418] dark:focus:border-[#D9B45A] outline-none p-2 text-xs text-[#1B1A17] dark:text-slate-200 leading-relaxed resize-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   initialReflectionDir === 'ltr' ? 'text-left' : 'text-right'
                 }`}
               />
@@ -1359,8 +1366,9 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
             <div className="grid grid-cols-2 gap-1.5 text-[11px]">
               <button
                 type="button"
+                aria-pressed={showQr}
                 onClick={() => setShowQr((v) => !v)}
-                className={`py-2 px-2.5 rounded-xl border font-medium text-start flex items-center justify-between cursor-pointer transition-colors ${
+                className={`min-h-[40px] py-2 px-2.5 rounded-xl border font-medium text-start flex items-center justify-between cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   showQr
                     ? 'bg-[#1F3A6E] border-[#1F3A6E] dark:bg-[#1F3A6E]/55 dark:border-[#648CD4]/55 text-[#FBF7EE] dark:text-[#F6EFDD]'
                     : 'bg-[#F6EFDD] dark:bg-slate-900 border-[#D4C7AE] dark:border-slate-800 text-[#5E584E] dark:text-slate-400'
@@ -1375,8 +1383,9 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
 
               <button
                 type="button"
+                aria-pressed={showReciterCredit}
                 onClick={() => setShowReciterCredit((v) => !v)}
-                className={`py-2 px-2.5 rounded-xl border font-medium text-start flex items-center justify-between cursor-pointer transition-colors ${
+                className={`min-h-[40px] py-2 px-2.5 rounded-xl border font-medium text-start flex items-center justify-between cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   showReciterCredit
                     ? 'bg-[#1F3A6E] border-[#1F3A6E] dark:bg-[#1F3A6E]/55 dark:border-[#648CD4]/55 text-[#FBF7EE] dark:text-[#F6EFDD]'
                     : 'bg-[#F6EFDD] dark:bg-slate-900 border-[#D4C7AE] dark:border-slate-800 text-[#5E584E] dark:text-slate-400'
@@ -1400,7 +1409,8 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
                 value={activeReciter.id}
                 onChange={(e) => setReciterId(e.target.value)}
                 disabled={isExportingVideo}
-                className="flex-1 py-2 px-2.5 rounded-xl bg-[#F6EFDD] dark:bg-slate-900 border border-[#D4C7AE] dark:border-slate-800 text-xs text-[#1B1A17] dark:text-slate-200 outline-none focus:border-[#8A6418] dark:focus:border-[#D9B45A]"
+                aria-label={isEnglish ? 'Select reciter' : 'اختيار القارئ'}
+                className="min-h-[40px] flex-1 py-2 px-2.5 rounded-xl bg-[#F6EFDD] dark:bg-slate-900 border border-[#D4C7AE] dark:border-slate-800 text-xs text-[#1B1A17] dark:text-slate-200 outline-none focus:border-[#8A6418] dark:focus:border-[#D9B45A] focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {RECITERS_LIST.map((r) => (
                   <option key={r.id} value={r.id}>
@@ -1413,7 +1423,7 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
                 type="button"
                 onClick={handleToggleAudioPreview}
                 disabled={isExportingVideo || isLoadingPreview}
-                className={`py-2 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition-colors whitespace-nowrap cursor-pointer ${
+                className={`min-h-[40px] py-2 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   isPreviewPlaying
                     ? 'bg-[#8A6418]/15 border-[#8A6418] text-[#6F4E0E] dark:bg-[#D9B45A]/20 dark:border-[#D9B45A]/50 dark:text-[#D9B45A]'
                     : 'bg-[#F6EFDD] hover:bg-[#EFE6D1] dark:bg-slate-900 dark:hover:bg-slate-800 border-[#D4C7AE] dark:border-slate-700 text-[#1B1A17] dark:text-slate-200'
@@ -1455,7 +1465,7 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
                   <button
                     type="button"
                     onClick={cancelVideoExport}
-                    className="text-rose-700 dark:text-rose-400 hover:underline font-bold text-[11px] cursor-pointer"
+                    className="min-h-[40px] px-2.5 rounded-lg text-rose-700 dark:text-rose-400 hover:underline font-bold text-[11px] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     {isEnglish ? 'Cancel' : 'إلغاء'}
                   </button>
@@ -1471,7 +1481,7 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
               <button
                 type="button"
                 onClick={handleExportVideo}
-                className="w-full py-2.5 px-4 bg-[#D9B45A] hover:bg-[#e4c370] text-[#10161f] rounded-xl font-bold flex items-center justify-center gap-2 shadow-md transition-all text-xs cursor-pointer whitespace-nowrap"
+                className="w-full min-h-[42px] py-2.5 px-4 bg-[#D9B45A] hover:bg-[#e4c370] text-[#10161f] rounded-xl font-bold flex items-center justify-center gap-2 shadow-md transition-all text-xs cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F3A6E]"
               >
                 <Video className="w-4 h-4 shrink-0" />
                 <span>
@@ -1492,7 +1502,7 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
               type="button"
               onClick={handleDownloadPng}
               disabled={isDownloadingPng || isExportingVideo}
-              className="w-full py-2.5 px-4 bg-[#1F3A6E] hover:bg-[#2E5499] disabled:opacity-50 text-[#FBF7EE] rounded-xl font-bold flex items-center justify-center gap-2 shadow-md transition-all text-xs cursor-pointer whitespace-nowrap"
+              className="w-full min-h-[42px] py-2.5 px-4 bg-[#1F3A6E] hover:bg-[#2E5499] disabled:opacity-50 text-[#FBF7EE] rounded-xl font-bold flex items-center justify-center gap-2 shadow-md transition-all text-xs cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               <Download className="w-4 h-4 shrink-0" />
               <span>{isEnglish ? 'Save High-Res Image (PNG)' : 'حفظ صورة عالية الدقة (PNG)'}</span>
@@ -1503,7 +1513,7 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
                 type="button"
                 onClick={handleCopyPng}
                 disabled={isExportingVideo}
-                className="py-2 px-3 bg-[#F6EFDD] hover:bg-[#EFE6D1] dark:bg-slate-900 dark:hover:bg-slate-800 text-[#1B1A17] dark:text-slate-200 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 border border-[#D4C7AE] dark:border-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+                className="min-h-[40px] py-2 px-3 bg-[#F6EFDD] hover:bg-[#EFE6D1] dark:bg-slate-900 dark:hover:bg-slate-800 text-[#1B1A17] dark:text-slate-200 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 border border-[#D4C7AE] dark:border-slate-800 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {isCopied ? <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                 <span>
@@ -1521,7 +1531,7 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
                 type="button"
                 onClick={handleSharePng}
                 disabled={isExportingVideo}
-                className="py-2 px-3 bg-[#F6EFDD] hover:bg-[#EFE6D1] dark:bg-slate-900 dark:hover:bg-slate-800 text-[#1B1A17] dark:text-slate-200 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 border border-[#D4C7AE] dark:border-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+                className="min-h-[40px] py-2 px-3 bg-[#F6EFDD] hover:bg-[#EFE6D1] dark:bg-slate-900 dark:hover:bg-slate-800 text-[#1B1A17] dark:text-slate-200 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 border border-[#D4C7AE] dark:border-slate-800 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <Share2 className="w-3.5 h-3.5" />
                 <span>{isEnglish ? 'Quick Share' : 'مشاركة فورية'}</span>

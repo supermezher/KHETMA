@@ -1,17 +1,44 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
-  Flame, BookOpen, CheckCircle, Clock, Calendar, Trophy, TrendingUp,
-  Download, Upload, HardDriveDownload, Check, AlertCircle, ShieldAlert, X,
-  Cloud, CloudUpload, CloudDownload, LogIn, Volume2, Trash2, Bell
+  Bell,
+  BookOpen,
+  Calendar,
+  Check,
+  AlertCircle,
+  Cloud,
+  CloudDownload,
+  CloudUpload,
+  Download,
+  Flame,
+  HardDriveDownload,
+  LogIn,
+  Play,
+  ShieldAlert,
+  Trash2,
+  TrendingUp,
+  Trophy,
+  Upload,
+  Volume2,
+  CheckCircle,
+  Clock,
+  X,
 } from 'lucide-react';
 import {
+  formatLocalDate,
   loadFaithStats,
   generateRealHeatmapData,
   FaithStats,
   HeatmapDay
 } from '../data/faithAnalyticsService';
-import { downloadFullQuranOffline, getOfflineCachedSurahsCount } from '../data/quranService';
+import {
+  downloadFullQuranOffline,
+  getOfflineCachedSurahsCount,
+  getOfflineLibrarySummary,
+  OfflineLibrarySummary,
+} from '../data/quranService';
+import { RIWAYAT_LIST, RiwayahId, getRiwayahMeta } from '../data/quranEditions';
 import { RECITERS_LIST, getReciterDisplayName, getRecitersByRiwayah } from '../data/reciters';
+import { formatStorageBytes } from '../utils/phase4Helpers';
 import {
   AUDIO_PACK_PRESETS,
   AudioPackPreset,
@@ -21,6 +48,7 @@ import {
   getCachedAudioInventory,
 } from '../utils/audioOfflineCache';
 import {
+  PERSONAL_DATA_CHANGED_EVENT,
   AUTO_CLOUD_SYNC_EVENT,
   countDueSrsCards,
   DailyReminderPrefs,
@@ -32,6 +60,13 @@ import {
   saveAutoCloudSyncEnabled,
   saveDailyReminderPrefs,
 } from '../utils/wirdReminders';
+import { loadLastReadingPosition } from '../utils/appTheme';
+import { SRS_STORAGE_KEY, SrsRecord } from '../utils/memorizationHelpers';
+import {
+  GlobalSrsSummary,
+  resolveWirdResumeTarget,
+  summarizeGlobalSrsQueue,
+} from '../utils/phase6Helpers';
 import { safeLocalStorage } from '../utils/safeStorage';
 import {
   BayanUserBackup,
@@ -57,9 +92,21 @@ import {
 interface FaithAnalyticsProps {
   onClose?: () => void;
   onBackupRestored?: (backup: BayanUserBackup) => void;
+  onNavigateView?: (
+    view: 'mushaf' | 'memorization' | 'kids' | 'translations' | 'ruqyah' | 'mood' | 'analytics' | 'khatma' | 'tajweed' | 'journal'
+  ) => void;
+  onNavigateToAyah?: (surahNumber: number, ayahNumber: number) => void;
+  onStartHifzReview?: (surahNumber: number, ayahNumber: number) => void;
+  onOpenKhatmaPlanner?: () => void;
 }
 
-export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored }) => {
+export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({
+  onBackupRestored,
+  onNavigateView,
+  onNavigateToAyah,
+  onStartHifzReview,
+  onOpenKhatmaPlanner,
+}) => {
   const { lang, isEnglish, t } = useLanguage();
   const [stats, setStats] = useState<FaithStats>(() => loadFaithStats());
   const [heatmapData, setHeatmapData] = useState<HeatmapDay[]>(() =>
@@ -72,9 +119,12 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
   );
 
   // Offline bundle & backup management state
+  const [offlineRiwayah, setOfflineRiwayah] = useState<RiwayahId>('hafs');
+  const [librarySummary, setLibrarySummary] = useState<OfflineLibrarySummary | null>(null);
   const [cachedSurahsCount, setCachedSurahsCount] = useState<number>(4);
   const [isDownloadingQuran, setIsDownloadingQuran] = useState<boolean>(false);
   const [downloadProgress, setDownloadProgress] = useState<{ completed: number; total: number; failed: number } | null>(null);
+  const quranDownloadAbortRef = useRef<AbortController | null>(null);
   const [backupMessage, setBackupMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [pendingBackup, setPendingBackup] = useState<BayanUserBackup | null>(null);
   const [isRestoringBackup, setIsRestoringBackup] = useState<boolean>(false);
@@ -118,6 +168,12 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
     loadDailyReminderPrefs()
   );
   const [dueSrsCount, setDueSrsCount] = useState<number>(() => countDueSrsCards());
+  const [srsSummary, setSrsSummary] = useState<GlobalSrsSummary>(() =>
+    summarizeGlobalSrsQueue(
+      safeLocalStorage.getJSON<Record<string, SrsRecord>>(SRS_STORAGE_KEY, {}),
+      formatLocalDate(new Date())
+    )
+  );
   const [notifPermission, setNotifPermission] = useState<string>(() =>
     typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
   );
@@ -137,11 +193,28 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
     setJournalNotesCount(safeLocalStorage.getJSON<unknown[]>('bayan_journal_notes', []).length);
     setPersonalPlan(loadPersonalKhatmaPlan());
     setDueSrsCount(countDueSrsCards());
+    setSrsSummary(
+      summarizeGlobalSrsQueue(
+        safeLocalStorage.getJSON<Record<string, SrsRecord>>(SRS_STORAGE_KEY, {}),
+        formatLocalDate(new Date())
+      )
+    );
+  };
+
+  const refreshOfflineLibrary = async (targetRiwayah: RiwayahId = offlineRiwayah) => {
+    try {
+      const summary = await getOfflineLibrarySummary();
+      setLibrarySummary(summary);
+      setCachedSurahsCount(summary.surahsByRiwayah[targetRiwayah] ?? 0);
+    } catch {
+      const count = await getOfflineCachedSurahsCount(targetRiwayah).catch(() => 0);
+      setCachedSurahsCount(count);
+    }
   };
 
   useEffect(() => {
     refreshMetrics();
-    getOfflineCachedSurahsCount().then(setCachedSurahsCount).catch(() => {});
+    void refreshOfflineLibrary('hafs');
     const onPlanSync = () => setPersonalPlan(loadPersonalKhatmaPlan());
     const onAutoSyncEvent = () => {
       setAutoCloudSync(loadAutoCloudSyncEnabled());
@@ -150,18 +223,45 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
     const onReminderEvent = () => {
       setReminderPrefs(loadDailyReminderPrefs());
     };
+    const onPersonalDataEvent = () => {
+      refreshMetrics();
+    };
     window.addEventListener(PERSONAL_KHATMA_EVENT, onPlanSync);
     window.addEventListener('storage', onPlanSync);
     window.addEventListener(AUTO_CLOUD_SYNC_EVENT, onAutoSyncEvent);
     window.addEventListener(REMINDER_PREFS_EVENT, onReminderEvent);
+    window.addEventListener(PERSONAL_DATA_CHANGED_EVENT, onPersonalDataEvent);
     return () => {
       window.removeEventListener(PERSONAL_KHATMA_EVENT, onPlanSync);
       window.removeEventListener('storage', onPlanSync);
       window.removeEventListener(AUTO_CLOUD_SYNC_EVENT, onAutoSyncEvent);
       window.removeEventListener(REMINDER_PREFS_EVENT, onReminderEvent);
+      window.removeEventListener(PERSONAL_DATA_CHANGED_EVENT, onPersonalDataEvent);
       audioAbortRef.current?.abort();
+      quranDownloadAbortRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    if (!pendingBackup) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPendingBackup(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingBackup]);
+
+  useEffect(() => {
+    if (librarySummary) {
+      setCachedSurahsCount(librarySummary.surahsByRiwayah[offlineRiwayah] ?? 0);
+    } else {
+      void getOfflineCachedSurahsCount(offlineRiwayah)
+        .then(setCachedSurahsCount)
+        .catch(() => {});
+    }
+  }, [offlineRiwayah, librarySummary]);
 
   useEffect(() => {
     void refreshAudioInventory(selectedAudioReciter.serverKey);
@@ -251,32 +351,50 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
 
   const handleDownloadOfflineQuran = async () => {
     if (isDownloadingQuran) return;
+    const controller = new AbortController();
+    quranDownloadAbortRef.current = controller;
     setIsDownloadingQuran(true);
     setBackupMessage(null);
     setDownloadProgress({ completed: 0, total: 114, failed: 0 });
-    const res = await downloadFullQuranOffline((progress) => {
-      setDownloadProgress(progress);
-    });
-    const newCount = await getOfflineCachedSurahsCount();
-    setCachedSurahsCount(newCount);
-    setIsDownloadingQuran(false);
-    setBackupMessage(
-      res.failed === 0
-        ? {
-            type: 'ok',
-            text: t(
-              `تم حفظ المصحف الكامل (${res.completed} سورة) محلياً للعمل دون اتصال.`,
-              `Saved the complete Mus'haf (${res.completed} Surahs) locally for offline access.`
-            ),
-          }
-        : {
-            type: 'err',
-            text: t(
-              `تم حفظ ${res.completed} سورة وتعذر تحميل ${res.failed} سورة بسبب الشبكة.`,
-              `Saved ${res.completed} Surahs; ${res.failed} failed to download due to network issues.`
-            ),
-          }
-    );
+    try {
+      const targetMeta = getRiwayahMeta(offlineRiwayah);
+      const res = await downloadFullQuranOffline(
+        (progress) => {
+          setDownloadProgress(progress);
+        },
+        offlineRiwayah,
+        controller.signal
+      );
+      await refreshOfflineLibrary(offlineRiwayah);
+      if (res.aborted) {
+        setBackupMessage({
+          type: 'ok',
+          text: t(
+            `تم إيقاف التنزيل بعد حفظ ${res.completed} سورة برواية ${targetMeta.shortAr}.`,
+            `Download stopped after caching ${res.completed} Surahs (${targetMeta.shortEn}).`
+          ),
+        });
+      } else if (res.failed === 0) {
+        setBackupMessage({
+          type: 'ok',
+          text: t(
+            `تم حفظ المصحف الكامل برواية ${targetMeta.shortAr} (${res.completed} سورة) محلياً للعمل دون اتصال.`,
+            `Saved the complete ${targetMeta.shortEn} Mus'haf (${res.completed} Surahs) locally for offline use.`
+          ),
+        });
+      } else {
+        setBackupMessage({
+          type: 'err',
+          text: t(
+            `تم حفظ ${res.completed} سورة وتعذر تحميل ${res.failed} سورة بسبب الشبكة.`,
+            `Saved ${res.completed} Surahs; ${res.failed} failed to download due to network issues.`
+          ),
+        });
+      }
+    } finally {
+      quranDownloadAbortRef.current = null;
+      setIsDownloadingQuran(false);
+    }
   };
 
   const handleDownloadAudioPack = async (preset: AudioPackPreset) => {
@@ -608,23 +726,43 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
           </div>
         </div>
 
-        <div className="p-4 rounded-2xl bg-[#FBF7EE] dark:bg-[#10161f]/90 border border-[#8A6418]/25 dark:border-slate-800 shadow-md">
-          <div className="flex items-center justify-between text-[#5C5549] dark:text-slate-400 mb-2">
-            <span className="text-xs font-semibold">{t('خواطر التدبر', 'Tadabbur Reflections')}</span>
-            <Calendar className="w-4 h-4 text-[#1F3A6E] dark:text-[#648CD4]" />
+        {onNavigateView ? (
+          <button
+            type="button"
+            onClick={() => onNavigateView('journal')}
+            className="p-4 rounded-2xl bg-[#FBF7EE] dark:bg-[#10161f]/90 border border-[#8A6418]/25 dark:border-slate-800 hover:border-[#1F3A6E]/50 dark:hover:border-[#648CD4]/60 shadow-md text-start transition-colors cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+          >
+            <div className="flex items-center justify-between text-[#5C5549] dark:text-slate-400 mb-2">
+              <span className="text-xs font-semibold">{t('خواطر التدبر', 'Tadabbur Reflections')}</span>
+              <Calendar className="w-4 h-4 text-[#1F3A6E] dark:text-[#648CD4]" />
+            </div>
+            <div className="text-2xl font-bold text-[#1B1A17] dark:text-[#F6EFDD] font-mono tabular-nums">
+              {formatLocalizedDigits(journalNotesCount, lang)} {t('تدبراً', journalNotesCount === 1 ? 'Note' : 'Notes')}
+            </div>
+            <div className="text-[11px] text-[#1F3A6E] dark:text-[#648CD4] mt-1 group-hover:underline">
+              {t('فتح مفكرتك الخاصة ←', 'Open your journal →')}
+            </div>
+          </button>
+        ) : (
+          <div className="p-4 rounded-2xl bg-[#FBF7EE] dark:bg-[#10161f]/90 border border-[#8A6418]/25 dark:border-slate-800 shadow-md">
+            <div className="flex items-center justify-between text-[#5C5549] dark:text-slate-400 mb-2">
+              <span className="text-xs font-semibold">{t('خواطر التدبر', 'Tadabbur Reflections')}</span>
+              <Calendar className="w-4 h-4 text-[#1F3A6E] dark:text-[#648CD4]" />
+            </div>
+            <div className="text-2xl font-bold text-[#1B1A17] dark:text-[#F6EFDD] font-mono tabular-nums">
+              {formatLocalizedDigits(journalNotesCount, lang)} {t('تدبراً', journalNotesCount === 1 ? 'Note' : 'Notes')}
+            </div>
+            <div className="text-[11px] text-[#1F3A6E] dark:text-[#648CD4] mt-1">
+              {t('مسجلة في مفكرتك الخاصة', 'Saved in your personal journal')}
+            </div>
           </div>
-          <div className="text-2xl font-bold text-[#1B1A17] dark:text-[#F6EFDD] font-mono tabular-nums">
-            {formatLocalizedDigits(journalNotesCount, lang)} {t('تدبراً', journalNotesCount === 1 ? 'Note' : 'Notes')}
-          </div>
-          <div className="text-[11px] text-[#1F3A6E] dark:text-[#648CD4] mt-1">
-            {t('مسجلة في مفكرتك الخاصة', 'Saved in your personal journal')}
-          </div>
-        </div>
+        )}
       </div>
 
       {/* Unified Personal Khatma & Daily Wird Sync Summary */}
       {personalPlan && (() => {
         const wird = getDailyWirdSummary(personalPlan);
+        const resumeTarget = resolveWirdResumeTarget(personalPlan, loadLastReadingPosition());
         return (
           <div className="p-5 rounded-3xl bg-gradient-to-l from-[#FBF7EE] via-[#F6EFDD] to-[#EFE6D1] dark:from-[#142038]/90 dark:via-[#10161f] dark:to-[#10161f] border border-[#8A6418]/30 dark:border-[#D9B45A]/30 shadow-lg space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -634,23 +772,35 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
                   {t('مؤشر وِردك اليومي الموحّد', 'Unified Daily Wird Progress')}
                 </h3>
               </div>
-              <span
-                className={`text-xs font-bold tabular-nums px-2.5 py-1 rounded-lg border ${
-                  wird.isTodayComplete
-                    ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                    : 'bg-[#EFE6D1] border-[#8A6418]/25 text-[#8A6418] dark:bg-slate-950 dark:border-slate-800 dark:text-[#D9B45A]'
-                }`}
-              >
-                {wird.isTodayComplete
-                  ? t(
-                      `✓ أتممت ورد اليوم (${formatLocalizedDigits(wird.todayPagesRead, lang)}/${formatLocalizedDigits(wird.dailyTargetPages, lang)})`,
-                      `✓ Today's Wird complete (${wird.todayPagesRead}/${wird.dailyTargetPages})`
-                    )
-                  : t(
-                      `اليوم: ${formatLocalizedDigits(wird.todayPagesRead, lang)} من ${formatLocalizedDigits(wird.dailyTargetPages, lang)} صفحة (${formatLocalizedDigits(wird.todayPercent, lang)}٪)`,
-                      `Today: ${wird.todayPagesRead} of ${wird.dailyTargetPages} pages (${wird.todayPercent}%)`
-                    )}
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`text-xs font-bold tabular-nums px-2.5 py-1 rounded-lg border ${
+                    wird.isTodayComplete
+                      ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                      : 'bg-[#EFE6D1] border-[#8A6418]/25 text-[#8A6418] dark:bg-slate-950 dark:border-slate-800 dark:text-[#D9B45A]'
+                  }`}
+                >
+                  {wird.isTodayComplete
+                    ? t(
+                        `✓ أتممت ورد اليوم (${formatLocalizedDigits(wird.todayPagesRead, lang)}/${formatLocalizedDigits(wird.dailyTargetPages, lang)})`,
+                        `✓ Today's Wird complete (${wird.todayPagesRead}/${wird.dailyTargetPages})`
+                      )
+                    : t(
+                        `اليوم: ${formatLocalizedDigits(wird.todayPagesRead, lang)} من ${formatLocalizedDigits(wird.dailyTargetPages, lang)} صفحة (${formatLocalizedDigits(wird.todayPercent, lang)}٪)`,
+                        `Today: ${wird.todayPagesRead} of ${wird.dailyTargetPages} pages (${wird.todayPercent}%)`
+                      )}
+                </span>
+                {onNavigateToAyah && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigateToAyah(resumeTarget.surahNumber, resumeTarget.ayahNumber)}
+                    className="min-h-[40px] px-3 py-1 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] border border-[#648CD4]/45 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                  >
+                    <BookOpen className="w-3.5 h-3.5 text-[#D9B45A]" />
+                    <span>{t('متابعة الورد في المصحف', "Continue Wird in Mus'haf")}</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs tabular-nums">
@@ -727,11 +877,18 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
         <div className="overflow-x-auto pb-2">
           <div className="inline-grid grid-flow-col grid-rows-7 gap-1 min-w-[700px]">
             {heatmapData.map((day, idx) => (
-              <div
+              <button
                 key={idx}
+                type="button"
                 onMouseEnter={() => setHoveredDay(day)}
                 onMouseLeave={() => setHoveredDay(null)}
-                className={`w-3 h-3 rounded-xs border transition-transform hover:scale-125 cursor-pointer ${getCellColor(
+                onFocus={() => setHoveredDay(day)}
+                onBlur={() => setHoveredDay(null)}
+                aria-label={t(
+                  `${day.date}: ${day.ayahCount} آية (${day.minutes} دقيقة)`,
+                  `${day.date}: ${day.ayahCount} Ayahs (${day.minutes} min)`
+                )}
+                className={`w-3 h-3 rounded-xs border transition-transform hover:scale-125 focus-visible:scale-125 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] cursor-pointer ${getCellColor(
                   day.intensity
                 )}`}
               />
@@ -755,56 +912,144 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
 
       {/* Offline Quran Storage & Data Backup Section */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {/* Offline Full Quran Downloader */}
+        {/* Offline Library & Multi-Riwayah Storage Manager */}
         <div className="p-5 rounded-3xl bg-[#FBF7EE] dark:bg-[#10161f]/90 border border-[#8A6418]/25 dark:border-slate-800 shadow-lg space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-bold text-[#1B1A17] dark:text-[#F6EFDD] text-sm flex items-center gap-2">
               <HardDriveDownload className="w-4 h-4 text-[#8A6418] dark:text-[#D9B45A]" />
-              <span>{t("حفظ المصحف الكامل دون اتصال (IndexedDB)", "Save Full Mus'haf Offline (IndexedDB)")}</span>
+              <span>{t("مكتبة المصحف والعمل دون اتصال", "Offline Mus'haf & Library Manager")}</span>
             </h3>
-            <span className="text-xs text-[#8A6418] dark:text-[#D9B45A] font-mono tabular-nums">
+            <span className="text-xs text-[#8A6418] dark:text-[#D9B45A] font-mono tabular-nums font-bold">
               {formatLocalizedDigits(cachedSurahsCount, lang)} / {formatLocalizedDigits(114, lang)} {t('سورة', 'Surahs')}
             </span>
           </div>
+
           <p className="text-xs text-[#5C5549] dark:text-slate-400 leading-relaxed">
             {t(
-              'قم بتنزيل نصوص المصحف الكامل بالرسم العثماني والتجويد والتفسير الميسر محلياً للبحث والقراءة بلا إنترنت.',
-              "Download the full Uthmani Mus'haf text, Tajweed markup, and Al-Muyassar Tafsir locally for offline search and reading."
+              'اختر الرواية القرآنية لتنزيل المصحف الكامل محلياً للقراءة والبحث وكشف المتشابهات دون إنترنت.',
+              "Choose a Quranic narration to download the complete 114 Surahs locally for offline reading, search, and Mutashabihat matching."
             )}
           </p>
 
+          <div className="flex flex-wrap items-center gap-2">
+            <label
+              htmlFor="offline-riwayah-select"
+              className="text-xs font-semibold text-[#5C5549] dark:text-slate-300 whitespace-nowrap"
+            >
+              {t('الرواية:', 'Narration:')}
+            </label>
+            <select
+              id="offline-riwayah-select"
+              value={offlineRiwayah}
+              disabled={isDownloadingQuran}
+              onChange={(e) => setOfflineRiwayah(e.target.value as RiwayahId)}
+              className="flex-1 min-w-[180px] min-h-[40px] px-3 py-1.5 rounded-xl bg-[#EFE6D1] dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-700 text-xs font-semibold text-[#1B1A17] dark:text-[#F6EFDD] outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+            >
+              {RIWAYAT_LIST.map((r) => {
+                const countForR = librarySummary?.surahsByRiwayah[r.id] ?? (r.id === 'hafs' ? cachedSurahsCount : 0);
+                return (
+                  <option key={r.id} value={r.id}>
+                    {lang === 'ar'
+                      ? `${r.nameAr} (${formatLocalizedDigits(countForR, lang)} / ${formatLocalizedDigits(114, lang)})`
+                      : `${r.nameEn} (${countForR}/114)`}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+
+          {/* Local IndexedDB Cache & Device Quota Summary */}
+          {librarySummary && (
+            <div className="p-3 rounded-2xl bg-[#F6EFDD] dark:bg-slate-950/70 border border-[#8A6418]/20 dark:border-slate-800 space-y-2 text-[11px]">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[#5C5549] dark:text-slate-300 tabular-nums">
+                <span>
+                  {t(
+                    `الصفحات المحفوظة: ${formatLocalizedDigits(librarySummary.cachedPagesCount, lang)} · التفاسير: ${formatLocalizedDigits(librarySummary.cachedTafsirsCount, lang)}`,
+                    `Cached pages: ${librarySummary.cachedPagesCount} · Tafsir items: ${librarySummary.cachedTafsirsCount}`
+                  )}
+                </span>
+                {librarySummary.storageEstimate && (
+                  <span className="font-bold text-[#1F3A6E] dark:text-[#648CD4]">
+                    {formatStorageBytes(librarySummary.storageEstimate.usageBytes, lang)} /{' '}
+                    {formatStorageBytes(librarySummary.storageEstimate.quotaBytes, lang)}
+                  </span>
+                )}
+              </div>
+              {librarySummary.storageEstimate && librarySummary.storageEstimate.quotaBytes > 0 && (
+                <div className="w-full h-1.5 rounded-full bg-[#E5DBBF] dark:bg-slate-900 overflow-hidden">
+                  <div
+                    className="h-full bg-[#1F3A6E] dark:bg-[#648CD4]"
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.max(
+                          2,
+                          Math.round(
+                            (librarySummary.storageEstimate.usageBytes /
+                              librarySummary.storageEstimate.quotaBytes) *
+                              100
+                          )
+                        )
+                      )}%`,
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
           {downloadProgress && isDownloadingQuran && (
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <div className="w-full h-2 bg-[#E5DBBF] dark:bg-slate-950 rounded-full overflow-hidden border border-[#8A6418]/20 dark:border-slate-800">
                 <div
                   className="h-full bg-[#D9B45A] transition-all"
                   style={{ width: `${Math.round(((downloadProgress.completed + downloadProgress.failed) / downloadProgress.total) * 100)}%` }}
                 />
               </div>
-              <div className="text-[11px] text-[#5C5549] dark:text-slate-400 tabular-nums">
-                {t(
-                  `تم تحميل ${downloadProgress.completed} من ${downloadProgress.total} سورة...`,
-                  `Downloaded ${downloadProgress.completed} of ${downloadProgress.total} Surahs...`
-                )}
+              <div className="flex items-center justify-between gap-2 text-[11px] text-[#5C5549] dark:text-slate-400 tabular-nums">
+                <span>
+                  {t(
+                    `تم تحميل ${formatLocalizedDigits(downloadProgress.completed, lang)} من ${formatLocalizedDigits(downloadProgress.total, lang)} سورة (${getRiwayahMeta(offlineRiwayah).shortAr})…`,
+                    `Downloaded ${downloadProgress.completed} of ${downloadProgress.total} Surahs (${getRiwayahMeta(offlineRiwayah).shortEn})…`
+                  )}
+                </span>
               </div>
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={handleDownloadOfflineQuran}
-            disabled={isDownloadingQuran}
-            className="w-full min-h-[42px] py-2.5 px-4 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] disabled:opacity-60 text-[#F6EFDD] border border-[#648CD4]/40 text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
-          >
-            <HardDriveDownload className="w-4 h-4" />
-            <span>
-              {isDownloadingQuran
-                ? t('جارٍ التنزيل المحلي...', 'Downloading locally...')
-                : cachedSurahsCount >= 114
-                  ? t('تحديث النسخة المحلية الكاملة (١١٤ سورة)', 'Update Full Offline Copy (114 Surahs)')
-                  : t('تنزيل المصحف الكامل للعمل دون اتصال', "Download Full Mus'haf for Offline Use")}
-            </span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleDownloadOfflineQuran}
+              disabled={isDownloadingQuran}
+              className="flex-1 min-h-[44px] py-2.5 px-4 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] disabled:opacity-60 text-[#F6EFDD] border border-[#648CD4]/40 text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+            >
+              <HardDriveDownload className="w-4 h-4 shrink-0" />
+              <span>
+                {isDownloadingQuran
+                  ? t('جارٍ التنزيل المحلي…', 'Downloading locally…')
+                  : cachedSurahsCount >= 114
+                    ? t(
+                        `تحديث ${getRiwayahMeta(offlineRiwayah).shortAr} (١١٤ سورة)`,
+                        `Update ${getRiwayahMeta(offlineRiwayah).shortEn} (114 Surahs)`
+                      )
+                    : t(
+                        `تنزيل ${getRiwayahMeta(offlineRiwayah).shortAr} دون اتصال`,
+                        `Download ${getRiwayahMeta(offlineRiwayah).shortEn} Offline`
+                      )}
+              </span>
+            </button>
+
+            {isDownloadingQuran && (
+              <button
+                type="button"
+                onClick={() => quranDownloadAbortRef.current?.abort()}
+                className="min-h-[44px] px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+              >
+                {t('إيقاف', 'Stop')}
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Backup & Restore User Data */}
@@ -824,7 +1069,7 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
             <button
               type="button"
               onClick={handleExportBackup}
-              className="min-h-[42px] py-2.5 px-3 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-800 dark:hover:bg-slate-700 border border-[#8A6418]/25 dark:border-slate-700 text-[#1B1A17] dark:text-[#F6EFDD] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              className="min-h-[42px] py-2.5 px-3 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-800 dark:hover:bg-slate-700 border border-[#8A6418]/25 dark:border-slate-700 text-[#1B1A17] dark:text-[#F6EFDD] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               <Download className="w-3.5 h-3.5 text-[#8A6418] dark:text-[#D9B45A]" />
               <span>{t('تصدير نسخة (.json)', 'Export Backup (.json)')}</span>
@@ -833,7 +1078,7 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="min-h-[42px] py-2.5 px-3 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-800 dark:hover:bg-slate-700 border border-[#8A6418]/25 dark:border-slate-700 text-[#1B1A17] dark:text-[#F6EFDD] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              className="min-h-[42px] py-2.5 px-3 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-800 dark:hover:bg-slate-700 border border-[#8A6418]/25 dark:border-slate-700 text-[#1B1A17] dark:text-[#F6EFDD] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               <Upload className="w-3.5 h-3.5 text-[#1F3A6E] dark:text-[#648CD4]" />
               <span>{t('استيراد واستعادة', 'Import & Restore')}</span>
@@ -849,7 +1094,12 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
           </div>
 
           {pendingBackup && (
-            <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/35 border border-[#8A6418]/40 dark:border-[#D9B45A]/45 space-y-2.5">
+            <div
+              role="region"
+              aria-live="polite"
+              aria-label={t('تأكيد استبدال البيانات الحالية', 'Confirm Replacing Current Data')}
+              className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/35 border border-[#8A6418]/40 dark:border-[#D9B45A]/45 space-y-2.5"
+            >
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-bold text-[#8A6418] dark:text-[#D9B45A]">
                   <ShieldAlert className="w-4 h-4 shrink-0" />
@@ -859,7 +1109,7 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
                   type="button"
                   onClick={() => setPendingBackup(null)}
                   aria-label={t('إلغاء الاستعادة', 'Cancel Restore')}
-                  className="p-1 text-[#5C5549] hover:text-[#1B1A17] dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-[#5C5549] hover:text-[#1B1A17] hover:bg-[#8A6418]/10 dark:text-slate-400 dark:hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -885,7 +1135,7 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
                   type="button"
                   onClick={handleConfirmRestore}
                   disabled={isRestoringBackup}
-                  className="flex-1 min-h-[38px] py-1.5 px-3 rounded-xl bg-[#D9B45A] hover:bg-[#e3be69] text-[#1B1A17] text-xs font-bold transition-colors cursor-pointer disabled:opacity-60"
+                  className="flex-1 min-h-[40px] py-1.5 px-3 rounded-xl bg-[#D9B45A] hover:bg-[#e3be69] text-[#1B1A17] text-xs font-bold transition-colors cursor-pointer disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   {isRestoringBackup
                     ? t('جارٍ الاستعادة...', 'Restoring...')
@@ -894,7 +1144,7 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
                 <button
                   type="button"
                   onClick={() => setPendingBackup(null)}
-                  className="min-h-[38px] py-1.5 px-3 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-800 dark:hover:bg-slate-700 text-[#1B1A17] dark:text-slate-200 text-xs font-semibold cursor-pointer"
+                  className="min-h-[40px] py-1.5 px-3 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-800 dark:hover:bg-slate-700 text-[#1B1A17] dark:text-slate-200 text-xs font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   {t('إلغاء', 'Cancel')}
                 </button>
@@ -933,7 +1183,7 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
                 <button
                   type="button"
                   onClick={() => void signOutUser()}
-                  className="text-[11px] font-semibold text-[#5C5549] hover:text-[#1B1A17] dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                  className="min-h-[40px] px-3 rounded-lg text-[11px] font-semibold text-[#5C5549] hover:text-[#1B1A17] hover:bg-black/5 dark:text-slate-400 dark:hover:text-white dark:hover:bg-white/5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   {t('تسجيل خروج', 'Sign Out')}
                 </button>
@@ -967,7 +1217,7 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
                     type="button"
                     disabled={isCloudSyncing}
                     onClick={() => void handleSavePersonalBackupToCloud()}
-                    className="min-h-[40px] px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="min-h-[40px] px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     <CloudUpload className="w-3.5 h-3.5" />
                     <span>{isCloudSyncing ? t('جارٍ الرفع...', 'Uploading...') : t('رفع وحفظ في السحابة', 'Save to Cloud')}</span>
@@ -977,7 +1227,7 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
                     type="button"
                     disabled={isCloudLoadingRestore}
                     onClick={() => void handleFetchPersonalBackupFromCloud()}
-                    className="min-h-[40px] px-3 py-2 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] disabled:opacity-50 text-[#F6EFDD] border border-[#648CD4]/40 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="min-h-[40px] px-3 py-2 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] disabled:opacity-50 text-[#F6EFDD] border border-[#648CD4]/40 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     <CloudDownload className="w-3.5 h-3.5 text-[#D9B45A]" />
                     <span>{isCloudLoadingRestore ? t('جارٍ الجلب...', 'Fetching...') : t('استعادة من السحابة', 'Restore from Cloud')}</span>
@@ -985,12 +1235,12 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
-                  <label className="inline-flex items-center gap-2 text-[#1B1A17] dark:text-slate-200 cursor-pointer select-none">
+                  <label className="inline-flex items-center gap-2 min-h-[40px] text-[#1B1A17] dark:text-slate-200 cursor-pointer select-none">
                     <input
                       type="checkbox"
                       checked={autoCloudSync}
                       onChange={(e) => setAutoCloudSync(saveAutoCloudSyncEnabled(e.target.checked))}
-                      className="accent-[#1F3A6E] dark:accent-[#D9B45A] w-3.5 h-3.5 cursor-pointer"
+                      className="accent-[#1F3A6E] dark:accent-[#D9B45A] w-4 h-4 rounded cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     />
                     <span className="font-semibold">
                       {t('مزامنة تلقائية في الخلفية عند أي تعديل', 'Auto-sync changes in background')}
@@ -1011,7 +1261,7 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
                 type="button"
                 disabled={isCloudSigningIn}
                 onClick={() => void signInWithGoogle()}
-                className="w-full min-h-[40px] px-3.5 py-2 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] disabled:opacity-50 text-[#F6EFDD] border border-[#648CD4]/40 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                className="w-full min-h-[40px] px-3.5 py-2 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] disabled:opacity-50 text-[#F6EFDD] border border-[#648CD4]/40 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <LogIn className="w-3.5 h-3.5 text-[#D9B45A]" />
                 <span>{isCloudSigningIn ? t('جارٍ الدخول...', 'Signing in...') : t('ربط حساب Google للمزامنة السحابية', 'Connect Google for Cloud Sync')}</span>
@@ -1057,7 +1307,7 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
               value={audioReciterId}
               disabled={isCachingAudioPack}
               onChange={(e) => setAudioReciterId(e.target.value)}
-              className="flex-1 min-w-[180px] min-h-[38px] px-3 py-1.5 rounded-xl bg-[#EFE6D1] dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-700 text-xs font-semibold text-[#1B1A17] dark:text-[#F6EFDD] outline-none"
+              className="flex-1 min-w-[180px] min-h-[40px] px-3 py-1.5 rounded-xl bg-[#EFE6D1] dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-700 text-xs font-semibold text-[#1B1A17] dark:text-[#F6EFDD] outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               <optgroup label={t('برواية حفص عن عاصم', 'Hafs an Asim')}>
                 {getRecitersByRiwayah('hafs').map((r) => (
@@ -1078,7 +1328,7 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
               <button
                 type="button"
                 onClick={() => void handleClearAudioCache()}
-                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-950/70 border border-rose-400/40 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-950/70 border border-rose-400/40 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>{t('تفريغ الصوت', 'Clear Audio')}</span>
@@ -1106,7 +1356,7 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
                     <button
                       type="button"
                       onClick={() => audioAbortRef.current?.abort()}
-                      className="min-h-[36px] px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                      className="min-h-[40px] px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       {t('إيقاف', 'Stop')}
                     </button>
@@ -1115,7 +1365,7 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
                       type="button"
                       disabled={isCachingAudioPack}
                       onClick={() => void handleDownloadAudioPack(preset)}
-                      className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] disabled:opacity-50 text-[#F6EFDD] text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] disabled:opacity-50 text-[#F6EFDD] text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       <Download className="w-3.5 h-3.5 text-[#D9B45A]" />
                       <span>{t('تنزيل', 'Download')}</span>
@@ -1189,7 +1439,7 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
 
           <div className="p-3.5 rounded-2xl bg-[#F6EFDD] dark:bg-slate-950/70 border border-[#8A6418]/20 dark:border-slate-800 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="inline-flex items-center gap-2 text-xs font-bold text-[#1B1A17] dark:text-[#F6EFDD] cursor-pointer">
+              <label className="inline-flex items-center gap-2 min-h-[40px] text-xs font-bold text-[#1B1A17] dark:text-[#F6EFDD] cursor-pointer">
                 <input
                   type="checkbox"
                   checked={reminderPrefs.enabled}
@@ -1201,7 +1451,7 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
                       })
                     )
                   }
-                  className="accent-[#1F3A6E] dark:accent-[#D9B45A] w-4 h-4 cursor-pointer"
+                  className="accent-[#1F3A6E] dark:accent-[#D9B45A] w-4 h-4 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 />
                 <span>{t('تفعيل شريط التذكير اليومي داخل التطبيق', 'Enable daily in-app reminder bar')}</span>
               </label>
@@ -1225,7 +1475,7 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
                       })
                     )
                   }
-                  className="min-h-[36px] px-2.5 py-1 rounded-xl bg-white dark:bg-slate-900 border border-[#8A6418]/25 dark:border-slate-700 text-xs font-mono text-[#1B1A17] dark:text-[#F6EFDD] tabular-nums"
+                  className="min-h-[40px] px-2.5 py-1 rounded-xl bg-white dark:bg-slate-900 border border-[#8A6418]/25 dark:border-slate-700 text-xs font-mono text-[#1B1A17] dark:text-[#F6EFDD] tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 />
               </div>
             </div>
@@ -1245,7 +1495,7 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
                 <button
                   type="button"
                   onClick={() => void handleToggleBrowserNotifications()}
-                  className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                     reminderPrefs.browserNotifications && notifPermission === 'granted'
                       ? 'bg-emerald-600 border-emerald-500 text-white hover:bg-emerald-500'
                       : 'bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-800 dark:hover:bg-slate-700 border-[#8A6418]/25 dark:border-slate-700 text-[#1B1A17] dark:text-[#F6EFDD]'
@@ -1258,6 +1508,54 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
               )}
             </div>
           </div>
+
+          {srsSummary.dueBySurah.length > 0 && (
+            <div className="p-3.5 rounded-2xl bg-[#F6EFDD] dark:bg-slate-950/70 border border-[#D9B45A]/30 dark:border-slate-800 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-[#1B1A17] dark:text-[#F6EFDD]">
+                  {t('قائمة المراجعة المستحقة اليوم', 'Due Hifz Review Queue')}
+                </span>
+                <span className="text-[11px] text-[#5C5549] dark:text-slate-400 tabular-nums">
+                  {t(
+                    `متقن: ${formatLocalizedDigits(srsSummary.masteredCount, lang)} / ${formatLocalizedDigits(srsSummary.totalTracked, lang)}`,
+                    `Mastered: ${srsSummary.masteredCount} / ${srsSummary.totalTracked}`
+                  )}
+                </span>
+              </div>
+
+              <div className="space-y-1.5">
+                {srsSummary.dueBySurah.slice(0, 3).map((item) => (
+                  <div
+                    key={item.surahNumber}
+                    className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-[#8A6418]/20 dark:border-slate-800 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-bold text-[#1B1A17] dark:text-[#F6EFDD]">
+                        {isEnglish ? item.surahNameEn : `سورة ${item.surahNameAr}`}
+                      </span>
+                      <span className="text-[11px] text-[#5C5549] dark:text-slate-400 ms-2 tabular-nums">
+                        {t(
+                          `${formatLocalizedDigits(item.dueCount, lang)} آية (من آية ${formatLocalizedDigits(item.firstDueAyah, lang)})`,
+                          `${item.dueCount} due (from Ayah ${item.firstDueAyah})`
+                        )}
+                      </span>
+                    </div>
+
+                    {onStartHifzReview && (
+                      <button
+                        type="button"
+                        onClick={() => onStartHifzReview(item.surahNumber, item.firstDueAyah)}
+                        className="min-h-[40px] px-3 py-1 rounded-lg bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                      >
+                        <Play className="w-3 h-3 text-[#D9B45A] fill-current" />
+                        <span>{t('مراجعة الآن', 'Review Now')}</span>
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {personalPlan ? (() => {
             const wird = getDailyWirdSummary(personalPlan);
@@ -1275,12 +1573,23 @@ export const FaithAnalytics: React.FC<FaithAnalyticsProps> = ({ onBackupRestored
               </div>
             );
           })() : (
-            <p className="text-[11px] text-[#5C5549] dark:text-slate-400">
-              {t(
-                'نصيحة: أنشئ خطة من زر «مخطط الورد» بالأعلى لتتبع صفحاتك اليومية مع التذكير.',
-                'Tip: Create a plan via “Daily Wird” above to combine daily page tracking with reminders.'
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <p className="text-[11px] text-[#5C5549] dark:text-slate-400">
+                {t(
+                  'أنشئ خطة وِرد يومية لمتابعة صفحاتك مع التذكير.',
+                  'Create a daily Wird plan to track your daily pages with reminders.'
+                )}
+              </p>
+              {onOpenKhatmaPlanner && (
+                <button
+                  type="button"
+                  onClick={onOpenKhatmaPlanner}
+                  className="min-h-[40px] px-3 py-1 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-800 dark:hover:bg-slate-700 border border-[#8A6418]/25 dark:border-slate-700 text-[#1B1A17] dark:text-[#F6EFDD] text-xs font-bold cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                >
+                  {t('ضبط خطة الورد', 'Set Daily Wird')}
+                </button>
               )}
-            </p>
+            </div>
           )}
         </div>
       </div>

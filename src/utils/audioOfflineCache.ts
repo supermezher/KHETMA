@@ -298,3 +298,113 @@ export async function getCachedAudioBlobUrl(url: string): Promise<string | null>
   return null;
 }
 
+export interface AyahAudioTarget {
+  surah: number;
+  ayah: number;
+}
+
+function deduplicateAyahTargets(refs: AyahAudioTarget[]): AyahAudioTarget[] {
+  const seen = new Set<string>();
+  const out: AyahAudioTarget[] = [];
+  for (const ref of refs) {
+    if (!ref || !Number.isInteger(ref.surah) || !Number.isInteger(ref.ayah)) continue;
+    const meta = SURAHS_LIST[ref.surah - 1];
+    if (!meta || ref.ayah < 1 || ref.ayah > meta.numberOfAyahs) continue;
+    const key = `${ref.surah}:${ref.ayah}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ surah: ref.surah, ayah: ref.ayah });
+  }
+  return out;
+}
+
+/**
+ * Checks if all specified Ayah references are already stored in the offline audio cache.
+ */
+export async function areAyahRefsCached(
+  reciterKey: string,
+  refs: AyahAudioTarget[]
+): Promise<boolean> {
+  const targets = deduplicateAyahTargets(refs);
+  if (typeof window === 'undefined' || !('caches' in window) || targets.length === 0) {
+    return false;
+  }
+  try {
+    const cache = await caches.open(CACHE_NAME);
+    const matches = await Promise.all(
+      targets.map((ref) => cache.match(getAyahAudioUrl(reciterKey, ref.surah, ref.ayah)))
+    );
+    return matches.every(Boolean);
+  } catch (err) {
+    console.warn('Failed to inspect targeted Ayah cache:', err);
+    return false;
+  }
+}
+
+/**
+ * Downloads and caches an arbitrary list of Ayah audio clips (e.g. Ruqyah verses or Kids Wird).
+ */
+export async function cacheAyahRefsBatch(
+  reciterKey: string,
+  refs: AyahAudioTarget[],
+  options?: {
+    signal?: AbortSignal;
+    onProgress?: (completed: number, total: number) => void;
+  }
+): Promise<{ total: number; cached: number; failed: number; aborted: boolean }> {
+  const targets = deduplicateAyahTargets(refs);
+  if (targets.length === 0) {
+    return { total: 0, cached: 0, failed: 0, aborted: false };
+  }
+  if (typeof window === 'undefined' || !('caches' in window)) {
+    throw new Error('متصفحك لا يدعم واجهة التخزين المؤقت دون اتصال (Cache API)');
+  }
+
+  const cache = await caches.open(CACHE_NAME);
+  let completed = 0;
+  let cached = 0;
+  let failed = 0;
+  const CHUNK_SIZE = 4;
+
+  for (let i = 0; i < targets.length; i += CHUNK_SIZE) {
+    if (options?.signal?.aborted) {
+      return { total: targets.length, cached, failed, aborted: true };
+    }
+    const chunk = targets.slice(i, i + CHUNK_SIZE);
+    await Promise.all(
+      chunk.map(async (ref) => {
+        if (options?.signal?.aborted) return;
+        const url = getAyahAudioUrl(reciterKey, ref.surah, ref.ayah);
+        try {
+          const existing = await cache.match(url);
+          if (existing) {
+            cached += 1;
+          } else {
+            const res = await fetch(url, { mode: 'cors', signal: options?.signal });
+            if (res.ok) {
+              await cache.put(url, res.clone());
+              cached += 1;
+            } else {
+              failed += 1;
+            }
+          }
+        } catch (err) {
+          if ((err as { name?: string })?.name === 'AbortError' || options?.signal?.aborted) {
+            return;
+          }
+          failed += 1;
+        } finally {
+          completed += 1;
+          options?.onProgress?.(completed, targets.length);
+        }
+      })
+    );
+  }
+
+  if (options?.signal?.aborted) {
+    return { total: targets.length, cached, failed, aborted: true };
+  }
+
+  return { total: targets.length, cached, failed, aborted: false };
+}
+

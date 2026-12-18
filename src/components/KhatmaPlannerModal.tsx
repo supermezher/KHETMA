@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { X, Sparkles, Check, BookOpen, Clock, AlertCircle, Bell } from 'lucide-react';
 import {
   calculateKhatmaPlanMetrics,
@@ -12,6 +12,9 @@ import {
   sanitizeReminderTimeHHMM,
   saveDailyReminderPrefs,
 } from '../utils/wirdReminders';
+import { useModalFocusTrap } from '../utils/phase3Helpers';
+import { handleTabListKeyNavigation } from '../utils/phase9Helpers';
+import { clampNumericInput } from '../utils/phase10Helpers';
 
 export type { KhatmaPlan };
 
@@ -107,18 +110,9 @@ export const KhatmaPlannerModal: React.FC<KhatmaPlannerModalProps> = ({
     setReminderTime(prefs.timeHHMM);
   }, [isOpen, initialPlan]);
 
-  // Keyboard accessibility: close on Escape
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
-    if (isOpen) {
-      window.addEventListener('keydown', handleKeyDown);
-      return () => window.removeEventListener('keydown', handleKeyDown);
-    }
-  }, [isOpen, onClose]);
+  const dialogCardRef = useRef<HTMLDivElement | null>(null);
+  const goalModeTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  useModalFocusTrap(isOpen, dialogCardRef, onClose);
 
   if (!isOpen) return null;
 
@@ -176,7 +170,10 @@ export const KhatmaPlannerModal: React.FC<KhatmaPlannerModalProps> = ({
       aria-labelledby="khatma-planner-title"
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/55 dark:bg-black/80 backdrop-blur-sm animate-in fade-in duration-200 overflow-y-auto"
     >
-      <div className="relative w-full max-w-xl bg-[#FBF7EE] dark:bg-[#10161f] border border-[#8A6418]/35 dark:border-[#2e5499]/50 rounded-2xl shadow-2xl p-4 sm:p-6 space-y-4 my-auto max-h-[92vh] overflow-y-auto">
+      <div
+        ref={dialogCardRef}
+        className="relative w-full max-w-xl bg-[#FBF7EE] dark:bg-[#10161f] border border-[#8A6418]/35 dark:border-[#2e5499]/50 rounded-2xl shadow-2xl p-4 sm:p-6 space-y-4 my-auto max-h-[92vh] overflow-y-auto"
+      >
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-[#E3D9C3] dark:border-slate-800/90">
           <div className="flex items-center gap-2.5">
@@ -189,7 +186,7 @@ export const KhatmaPlannerModal: React.FC<KhatmaPlannerModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label={t('إغلاق مخطط الورد', 'Close Wird planner')}
-            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-[#5E584E] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-[#5E584E] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
           >
             <X className="w-5 h-5" />
           </button>
@@ -210,8 +207,9 @@ export const KhatmaPlannerModal: React.FC<KhatmaPlannerModalProps> = ({
                 <button
                   key={tpl.id}
                   type="button"
+                  aria-pressed={isSelected}
                   onClick={() => handleApplyTemplate(tpl)}
-                  className={`min-h-[48px] p-2.5 rounded-xl border ${isEnglish ? 'text-left' : 'text-right'} transition-colors cursor-pointer ${
+                  className={`min-h-[48px] p-2.5 rounded-xl border ${isEnglish ? 'text-left' : 'text-right'} transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                     isSelected
                       ? 'bg-[#1F3A6E] border-[#8A6418] dark:bg-[#1f3a6e]/60 dark:border-[#D9B45A]/70 text-[#FBF7EE] dark:text-[#F6EFDD]'
                       : 'bg-[#F6EFDD] dark:bg-slate-950/80 border-[#D4C7AE] dark:border-slate-800 text-[#1B1A17] dark:text-slate-300 hover:border-[#8A6418]/50 dark:hover:border-slate-700'
@@ -233,40 +231,99 @@ export const KhatmaPlannerModal: React.FC<KhatmaPlannerModalProps> = ({
             <label className="text-xs font-bold text-[#5E584E] dark:text-slate-300">
               {t('١. حدد هدفك من القراءة:', '1. Set your reading goal:')}
             </label>
-            <div className="inline-flex items-center p-1 rounded-xl bg-[#EFE6D1] dark:bg-slate-950 border border-[#D4C7AE] dark:border-slate-800">
-              <button
-                type="button"
-                onClick={() => setGoalMode('khatmas')}
-                className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                  goalMode === 'khatmas'
-                    ? 'bg-[#1f3a6e] text-white'
-                    : 'text-[#5E584E] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-slate-200'
-                }`}
-              >
-                {t('عدد ختمات كاملة', 'Full Khatmas')}
-              </button>
-              <button
-                type="button"
-                onClick={() => setGoalMode('juz')}
-                className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                  goalMode === 'juz'
-                    ? 'bg-[#1f3a6e] text-white'
-                    : 'text-[#5E584E] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-slate-200'
-                }`}
-              >
-                {t('عدد أجزاء محدد', 'Specific Juz Count')}
-              </button>
-            </div>
+            {(() => {
+              const orderedGoalTabs = ['khatmas', 'juz'] as const;
+              return (
+                <div
+                  role="tablist"
+                  aria-label={t('نوع هدف الختمة', 'Khatma goal type')}
+                  className="inline-flex items-center p-1 rounded-xl bg-[#EFE6D1] dark:bg-slate-950 border border-[#D4C7AE] dark:border-slate-800"
+                >
+                  <button
+                    id="khatma-goal-tab-khatmas"
+                    ref={(el) => {
+                      goalModeTabRefs.current.khatmas = el;
+                    }}
+                    type="button"
+                    role="tab"
+                    aria-selected={goalMode === 'khatmas'}
+                    aria-controls="khatma-goal-panel"
+                    tabIndex={goalMode === 'khatmas' ? 0 : -1}
+                    onClick={() => setGoalMode('khatmas')}
+                    onKeyDown={(e) => {
+                      if (
+                        handleTabListKeyNavigation(
+                          0,
+                          e.key,
+                          orderedGoalTabs,
+                          !isEnglish,
+                          (next) => setGoalMode(next),
+                          goalModeTabRefs.current
+                        )
+                      ) {
+                        e.preventDefault();
+                      }
+                    }}
+                    className={`min-h-[40px] px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                      goalMode === 'khatmas'
+                        ? 'bg-[#1f3a6e] text-white'
+                        : 'text-[#5E584E] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {t('عدد ختمات كاملة', 'Full Khatmas')}
+                  </button>
+                  <button
+                    id="khatma-goal-tab-juz"
+                    ref={(el) => {
+                      goalModeTabRefs.current.juz = el;
+                    }}
+                    type="button"
+                    role="tab"
+                    aria-selected={goalMode === 'juz'}
+                    aria-controls="khatma-goal-panel"
+                    tabIndex={goalMode === 'juz' ? 0 : -1}
+                    onClick={() => setGoalMode('juz')}
+                    onKeyDown={(e) => {
+                      if (
+                        handleTabListKeyNavigation(
+                          1,
+                          e.key,
+                          orderedGoalTabs,
+                          !isEnglish,
+                          (next) => setGoalMode(next),
+                          goalModeTabRefs.current
+                        )
+                      ) {
+                        e.preventDefault();
+                      }
+                    }}
+                    className={`min-h-[40px] px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                      goalMode === 'juz'
+                        ? 'bg-[#1f3a6e] text-white'
+                        : 'text-[#5E584E] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {t('عدد أجزاء محدد', 'Specific Juz Count')}
+                  </button>
+                </div>
+              );
+            })()}
           </div>
 
+          <div
+            id="khatma-goal-panel"
+            role="tabpanel"
+            aria-labelledby={`khatma-goal-tab-${goalMode}`}
+          >
           {goalMode === 'khatmas' ? (
             <div className="flex flex-wrap items-center gap-2">
               {[1, 2, 3, 4].map((count) => (
                 <button
                   key={count}
                   type="button"
+                  aria-pressed={targetKhatmas === count}
                   onClick={() => setTargetKhatmas(count)}
-                  className={`min-h-[40px] flex-1 min-w-[78px] px-3 py-2 text-xs rounded-xl font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`min-h-[40px] flex-1 min-w-[78px] px-3 py-2 text-xs rounded-xl font-bold border transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                     targetKhatmas === count
                       ? 'bg-[#1f3a6e] border-[#8A6418] dark:border-[#D9B45A] text-white'
                       : 'bg-[#F6EFDD] dark:bg-slate-950 border-[#D4C7AE] dark:border-slate-800 text-[#1B1A17] dark:text-slate-300 hover:border-[#8A6418]/50'
@@ -281,7 +338,7 @@ export const KhatmaPlannerModal: React.FC<KhatmaPlannerModalProps> = ({
                     : `${formatLocalizedDigits(count, lang)} ختمات`}
                 </button>
               ))}
-              <div className="flex items-center gap-1.5 bg-[#F6EFDD] dark:bg-slate-950 border border-[#D4C7AE] dark:border-slate-800 rounded-xl px-2.5 min-h-[40px]">
+              <div className="flex items-center gap-1.5 bg-[#F6EFDD] dark:bg-slate-950 border border-[#D4C7AE] dark:border-slate-800 rounded-xl px-2.5 min-h-[40px] focus-within:ring-2 focus-within:ring-[#D9B45A]">
                 <label htmlFor="custom-khatmas-input" className="text-[11px] text-[#5E584E] dark:text-slate-400 whitespace-nowrap">
                   {t('مخصص:', 'Custom:')}
                 </label>
@@ -291,10 +348,7 @@ export const KhatmaPlannerModal: React.FC<KhatmaPlannerModalProps> = ({
                   min={1}
                   max={12}
                   value={targetKhatmas}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    if (Number.isFinite(v)) setTargetKhatmas(Math.min(12, Math.max(1, Math.round(v))));
-                  }}
+                  onChange={(e) => setTargetKhatmas(clampNumericInput(e.target.value, 1, 12, targetKhatmas))}
                   className="w-12 bg-transparent text-center text-xs font-bold text-[#1B1A17] dark:text-[#F6EFDD] outline-none tabular-nums"
                 />
               </div>
@@ -305,8 +359,9 @@ export const KhatmaPlannerModal: React.FC<KhatmaPlannerModalProps> = ({
                 <button
                   key={juz}
                   type="button"
+                  aria-pressed={targetJuzCount === juz}
                   onClick={() => setTargetJuzCount(juz)}
-                  className={`min-h-[40px] flex-1 min-w-[72px] px-3 py-2 text-xs rounded-xl font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`min-h-[40px] flex-1 min-w-[72px] px-3 py-2 text-xs rounded-xl font-bold border transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                     targetJuzCount === juz
                       ? 'bg-[#1f3a6e] border-[#8A6418] dark:border-[#D9B45A] text-white'
                       : 'bg-[#F6EFDD] dark:bg-slate-950 border-[#D4C7AE] dark:border-slate-800 text-[#1B1A17] dark:text-slate-300 hover:border-[#8A6418]/50'
@@ -315,7 +370,7 @@ export const KhatmaPlannerModal: React.FC<KhatmaPlannerModalProps> = ({
                   {formatLocalizedDigits(juz, lang)} {t('أجزاء', 'Juz')}
                 </button>
               ))}
-              <div className="flex items-center gap-1.5 bg-[#F6EFDD] dark:bg-slate-950 border border-[#D4C7AE] dark:border-slate-800 rounded-xl px-2.5 min-h-[40px]">
+              <div className="flex items-center gap-1.5 bg-[#F6EFDD] dark:bg-slate-950 border border-[#D4C7AE] dark:border-slate-800 rounded-xl px-2.5 min-h-[40px] focus-within:ring-2 focus-within:ring-[#D9B45A]">
                 <label htmlFor="custom-juz-input" className="text-[11px] text-[#5E584E] dark:text-slate-400 whitespace-nowrap">
                   {t('أجزاء:', 'Juz:')}
                 </label>
@@ -325,15 +380,13 @@ export const KhatmaPlannerModal: React.FC<KhatmaPlannerModalProps> = ({
                   min={1}
                   max={30}
                   value={targetJuzCount}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    if (Number.isFinite(v)) setTargetJuzCount(Math.min(30, Math.max(1, Math.round(v))));
-                  }}
+                  onChange={(e) => setTargetJuzCount(clampNumericInput(e.target.value, 1, 30, targetJuzCount))}
                   className="w-12 bg-transparent text-center text-xs font-bold text-[#1B1A17] dark:text-[#F6EFDD] outline-none tabular-nums"
                 />
               </div>
             </div>
           )}
+          </div>
         </div>
 
         {/* Step 2: Target Duration */}
@@ -352,8 +405,9 @@ export const KhatmaPlannerModal: React.FC<KhatmaPlannerModalProps> = ({
               <button
                 key={d.days}
                 type="button"
+                aria-pressed={selectedDays === d.days}
                 onClick={() => setSelectedDays(d.days)}
-                className={`min-h-[40px] py-2 px-3 text-xs rounded-xl font-bold border transition-colors text-center cursor-pointer whitespace-nowrap ${
+                className={`min-h-[40px] py-2 px-3 text-xs rounded-xl font-bold border transition-colors text-center cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   selectedDays === d.days
                     ? 'bg-[#1f3a6e] border-[#8A6418] dark:border-[#D9B45A] text-white'
                     : 'bg-[#F6EFDD] dark:bg-slate-950 border-[#D4C7AE] dark:border-slate-800 text-[#1B1A17] dark:text-slate-300 hover:border-[#8A6418]/50'
@@ -362,7 +416,7 @@ export const KhatmaPlannerModal: React.FC<KhatmaPlannerModalProps> = ({
                 {isEnglish ? d.labelEn : d.label}
               </button>
             ))}
-            <div className="flex items-center gap-1.5 bg-[#F6EFDD] dark:bg-slate-950 border border-[#D4C7AE] dark:border-slate-800 rounded-xl px-2.5 min-h-[40px]">
+            <div className="flex items-center gap-1.5 bg-[#F6EFDD] dark:bg-slate-950 border border-[#D4C7AE] dark:border-slate-800 rounded-xl px-2.5 min-h-[40px] focus-within:ring-2 focus-within:ring-[#D9B45A]">
               <label htmlFor="custom-days-input" className="text-[11px] text-[#5E584E] dark:text-slate-400 whitespace-nowrap">
                 {t('يوم:', 'Days:')}
               </label>
@@ -372,10 +426,7 @@ export const KhatmaPlannerModal: React.FC<KhatmaPlannerModalProps> = ({
                 min={1}
                 max={365}
                 value={selectedDays}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  if (Number.isFinite(v)) setSelectedDays(Math.min(365, Math.max(1, Math.round(v))));
-                }}
+                onChange={(e) => setSelectedDays(clampNumericInput(e.target.value, 1, 365, selectedDays))}
                 className="w-14 bg-transparent text-center text-xs font-bold text-[#1B1A17] dark:text-[#F6EFDD] outline-none tabular-nums"
               />
             </div>
@@ -392,8 +443,9 @@ export const KhatmaPlannerModal: React.FC<KhatmaPlannerModalProps> = ({
               <button
                 key={mins}
                 type="button"
+                aria-pressed={availableTime === mins}
                 onClick={() => setAvailableTime(mins)}
-                className={`min-h-[40px] py-2 px-2 text-xs rounded-xl font-bold border transition-colors text-center cursor-pointer whitespace-nowrap ${
+                className={`min-h-[40px] py-2 px-2 text-xs rounded-xl font-bold border transition-colors text-center cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   availableTime === mins
                     ? 'bg-[#2e5499] border-[#1F3A6E] dark:border-[#648cd4] text-white'
                     : 'bg-[#F6EFDD] dark:bg-slate-950 border-[#D4C7AE] dark:border-slate-800 text-[#1B1A17] dark:text-slate-300 hover:border-[#8A6418]/50'
@@ -485,13 +537,14 @@ export const KhatmaPlannerModal: React.FC<KhatmaPlannerModalProps> = ({
                 aria-label={t('وقت التذكير اليومي', 'Daily reminder time')}
                 value={reminderTime}
                 onChange={(e) => setReminderTime(sanitizeReminderTimeHHMM(e.target.value))}
-                className="min-h-[36px] px-2.5 py-1 rounded-lg bg-[#FBF7EE] dark:bg-slate-900 border border-[#D4C7AE] dark:border-slate-700 text-xs font-mono text-[#1B1A17] dark:text-[#F6EFDD] tabular-nums"
+                className="min-h-[40px] px-2.5 py-1 rounded-lg bg-[#FBF7EE] dark:bg-slate-900 border border-[#D4C7AE] dark:border-slate-700 text-xs font-mono text-[#1B1A17] dark:text-[#F6EFDD] tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               />
             )}
             <button
               type="button"
+              aria-pressed={reminderEnabled}
               onClick={() => setReminderEnabled((v) => !v)}
-              className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+              className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                 reminderEnabled
                   ? 'bg-[#1F3A6E] border-[#8A6418] dark:border-[#D9B45A] text-white'
                   : 'bg-[#FBF7EE] dark:bg-slate-900 border-[#D4C7AE] dark:border-slate-700 text-[#5E584E] dark:text-slate-300'
@@ -507,14 +560,14 @@ export const KhatmaPlannerModal: React.FC<KhatmaPlannerModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[42px] py-2 px-4 rounded-xl text-xs font-medium text-[#5E584E] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
+            className="min-h-[42px] py-2 px-4 rounded-xl text-xs font-medium text-[#5E584E] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800/70 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
           >
             {t('إلغاء', 'Cancel')}
           </button>
           <button
             type="button"
             onClick={handleSave}
-            className="min-h-[42px] py-2.5 px-6 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] dark:bg-[#D9B45A] dark:hover:bg-[#e4c370] text-[#FBF7EE] dark:text-[#10161f] text-xs font-bold shadow-lg transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className="min-h-[42px] py-2.5 px-6 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] dark:bg-[#D9B45A] dark:hover:bg-[#e4c370] text-[#FBF7EE] dark:text-[#10161f] text-xs font-bold shadow-lg transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
           >
             <Check className="w-4 h-4" />
             <span>

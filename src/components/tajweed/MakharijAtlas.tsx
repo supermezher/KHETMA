@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ARABIC_LETTERS_MAKHARIJ,
   ArabicLetterMakhraj,
@@ -16,6 +16,7 @@ import {
   getSimilarPairTitle,
 } from '../../data/tajweedRules';
 import { formatLocalizedDigits, useLanguage } from '../../utils/i18n';
+import { handleTabListKeyNavigation } from '../../utils/phase9Helpers';
 import { Check, Volume2, ArrowLeftRight } from 'lucide-react';
 
 export const MakharijAtlas: React.FC = () => {
@@ -23,6 +24,7 @@ export const MakharijAtlas: React.FC = () => {
   const [selectedRegion, setSelectedRegion] = useState<MakhrajRegionId | 'all'>('all');
   const [selectedLetterId, setSelectedLetterId] = useState<string>('dad');
   const [activeComparisonId, setActiveComparisonId] = useState<string>(SIMILAR_LETTER_PAIRS[0].id);
+  const regionTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   const activeLetter: ArabicLetterMakhraj = useMemo(
     () => ARABIC_LETTERS_MAKHARIJ.find((l) => l.id === selectedLetterId) || ARABIC_LETTERS_MAKHARIJ[0],
@@ -129,8 +131,18 @@ export const MakharijAtlas: React.FC = () => {
                 return (
                   <g
                     key={region.id}
+                    role="button"
+                    tabIndex={0}
+                    aria-pressed={isActive}
+                    aria-label={getMakhrajRegionName(region, lang)}
                     onClick={() => handleSelectRegion(region.id)}
-                    className="cursor-pointer"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleSelectRegion(region.id);
+                      }
+                    }}
+                    className="cursor-pointer outline-none focus-visible:opacity-100 [&:focus-visible_ellipse]:stroke-white [&:focus-visible_ellipse]:stroke-[3]"
                   >
                     <ellipse
                       cx={cx}
@@ -199,40 +211,98 @@ export const MakharijAtlas: React.FC = () => {
         {/* Right/Bottom Control & Letter Deck (7 cols) */}
         <div className="lg:col-span-7 p-5 rounded-2xl bg-[#FBF7EE] dark:bg-slate-900 border border-[#D9B45A]/30 dark:border-slate-800 space-y-5 flex flex-col justify-between">
           {/* Region Filter Segmented Control */}
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center gap-1.5 bg-white dark:bg-slate-950 p-1.5 rounded-xl border border-[#D9B45A]/25 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={() => handleSelectRegion('all')}
-                className={`py-1.5 px-3 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  selectedRegion === 'all'
-                    ? 'bg-[#1F3A6E] text-[#F6EFDD]'
-                    : 'text-[#6B6251] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white'
-                }`}
+          {(() => {
+            const orderedRegionTabs = ['all', ...MAKHARIJ_REGIONS.map((r) => r.id)] as const;
+            return (
+              <div
+                role="tablist"
+                aria-label={isEnglish ? 'Articulation Regions' : 'مخارج الحروف'}
+                className="flex flex-wrap items-center gap-1.5 bg-white dark:bg-slate-950 p-1.5 rounded-xl border border-[#D9B45A]/25 dark:border-slate-800"
               >
-                {isEnglish
-                  ? `All Regions (${formatLocalizedDigits(ARABIC_LETTERS_MAKHARIJ.length, lang)})`
-                  : `كل المخارج (${formatLocalizedDigits(ARABIC_LETTERS_MAKHARIJ.length, lang)})`}
-              </button>
-              {MAKHARIJ_REGIONS.map((region) => {
-                const isSelected = selectedRegion === region.id;
-                return (
-                  <button
-                    key={region.id}
-                    type="button"
-                    onClick={() => handleSelectRegion(region.id)}
-                    className={`py-1.5 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      isSelected
-                        ? 'bg-[#F3E9D2] dark:bg-slate-800 text-[#1F3A6E] dark:text-white ring-1 ring-[#D9B45A]/60'
-                        : 'text-[#6B6251] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white'
-                    }`}
-                  >
-                    {getMakhrajRegionName(region, lang)}
-                  </button>
-                );
-              })}
-            </div>
+                <button
+                  id="makharij-region-tab-all"
+                  ref={(el) => {
+                    regionTabRefs.current.all = el;
+                  }}
+                  type="button"
+                  role="tab"
+                  aria-selected={selectedRegion === 'all'}
+                  aria-controls="makharij-letters-panel"
+                  tabIndex={selectedRegion === 'all' ? 0 : -1}
+                  onClick={() => handleSelectRegion('all')}
+                  onKeyDown={(e) => {
+                    if (
+                      handleTabListKeyNavigation(
+                        0,
+                        e.key,
+                        orderedRegionTabs,
+                        !isEnglish,
+                        (next) => handleSelectRegion(next as MakhrajRegionId | 'all'),
+                        regionTabRefs.current
+                      )
+                    ) {
+                      e.preventDefault();
+                    }
+                  }}
+                  className={`min-h-[40px] py-2 px-3 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                    selectedRegion === 'all'
+                      ? 'bg-[#1F3A6E] text-[#F6EFDD]'
+                      : 'text-[#6B6251] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white'
+                  }`}
+                >
+                  {isEnglish
+                    ? `All Regions (${formatLocalizedDigits(ARABIC_LETTERS_MAKHARIJ.length, lang)})`
+                    : `كل المخارج (${formatLocalizedDigits(ARABIC_LETTERS_MAKHARIJ.length, lang)})`}
+                </button>
+                {MAKHARIJ_REGIONS.map((region, rIdx) => {
+                  const isSelected = selectedRegion === region.id;
+                  return (
+                    <button
+                      key={region.id}
+                      id={`makharij-region-tab-${region.id}`}
+                      ref={(el) => {
+                        regionTabRefs.current[region.id] = el;
+                      }}
+                      type="button"
+                      role="tab"
+                      aria-selected={isSelected}
+                      aria-controls="makharij-letters-panel"
+                      tabIndex={isSelected ? 0 : -1}
+                      onClick={() => handleSelectRegion(region.id)}
+                      onKeyDown={(e) => {
+                        if (
+                          handleTabListKeyNavigation(
+                            rIdx + 1,
+                            e.key,
+                            orderedRegionTabs,
+                            !isEnglish,
+                            (next) => handleSelectRegion(next as MakhrajRegionId | 'all'),
+                            regionTabRefs.current
+                          )
+                        ) {
+                          e.preventDefault();
+                        }
+                      }}
+                      className={`min-h-[40px] py-2 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                        isSelected
+                          ? 'bg-[#F3E9D2] dark:bg-slate-800 text-[#1F3A6E] dark:text-white ring-1 ring-[#D9B45A]/60'
+                          : 'text-[#6B6251] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white'
+                      }`}
+                    >
+                      {getMakhrajRegionName(region, lang)}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })()}
 
+          <div
+            id="makharij-letters-panel"
+            role="tabpanel"
+            aria-labelledby={`makharij-region-tab-${selectedRegion}`}
+            className="flex-1 flex flex-col justify-between gap-5"
+          >
             {/* Interactive Arabic Letters Grid */}
             <div dir="rtl" className="grid grid-cols-5 sm:grid-cols-7 md:grid-cols-8 gap-2">
               {filteredLetters.map((item) => {
@@ -243,8 +313,9 @@ export const MakharijAtlas: React.FC = () => {
                   <button
                     key={item.id}
                     type="button"
+                    aria-pressed={isSelected}
                     onClick={() => setSelectedLetterId(item.id)}
-                    className={`min-h-[44px] py-2 px-1.5 rounded-xl border text-center transition-all cursor-pointer flex flex-col items-center justify-center ${
+                    className={`min-h-[44px] py-2 px-1.5 rounded-xl border text-center transition-all cursor-pointer flex flex-col items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                       isSelected
                         ? 'bg-[#1F3A6E] dark:bg-[#1F3A6E]/85 border-[#D9B45A] text-white shadow-md scale-[1.03]'
                         : 'bg-white dark:bg-slate-950/70 border-[#D9B45A]/20 dark:border-slate-800 text-[#1B1A17] dark:text-slate-200 hover:border-[#D9B45A]/60 dark:hover:border-slate-700 hover:bg-[#F3E9D2]/50 dark:hover:bg-slate-900'
@@ -261,10 +332,9 @@ export const MakharijAtlas: React.FC = () => {
                 );
               })}
             </div>
-          </div>
 
-          {/* Selected Letter Detailed Inspection Panel */}
-          <div className="pt-4 border-t border-[#D9B45A]/20 dark:border-slate-800 space-y-4">
+            {/* Selected Letter Detailed Inspection Panel */}
+            <div className="pt-4 border-t border-[#D9B45A]/20 dark:border-slate-800 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3.5">
                 <div
@@ -329,6 +399,7 @@ export const MakharijAtlas: React.FC = () => {
                 </p>
               </div>
             </div>
+            </div>
           </div>
         </div>
       </div>
@@ -354,12 +425,13 @@ export const MakharijAtlas: React.FC = () => {
               <button
                 key={pair.id}
                 type="button"
+                aria-pressed={isSelected}
                 onClick={() => {
                   setActiveComparisonId(pair.id);
                   setSelectedRegion('all');
                   if (pair.letterIds[0]) setSelectedLetterId(pair.letterIds[0]);
                 }}
-                className={`py-2 px-3.5 rounded-xl border text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`min-h-[40px] py-2 px-3.5 rounded-xl border text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   isSelected
                     ? 'bg-[#D9B45A]/20 border-[#D9B45A] text-[#8A6418] dark:text-[#D9B45A]'
                     : 'bg-white dark:bg-slate-950 border-[#D9B45A]/25 dark:border-slate-800 text-[#4B4539] dark:text-slate-300 hover:border-[#D9B45A]/50 dark:hover:border-slate-700 hover:text-[#1B1A17] dark:hover:text-white'
@@ -387,8 +459,9 @@ export const MakharijAtlas: React.FC = () => {
                   <button
                     key={id}
                     type="button"
+                    aria-pressed={selectedLetterId === id}
                     onClick={() => setSelectedLetterId(id)}
-                    className={`py-1.5 px-3 rounded-lg border text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`min-h-[40px] py-2 px-3 rounded-lg border text-xs font-bold transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                       selectedLetterId === id
                         ? 'bg-[#1F3A6E] border-[#648CD4]/50 text-[#F6EFDD]'
                         : 'bg-[#FBF7EE] dark:bg-slate-900 border-[#D9B45A]/25 dark:border-slate-700 text-[#4B4539] dark:text-slate-200 hover:border-[#D9B45A]/60 dark:hover:border-slate-600'

@@ -47,6 +47,7 @@ import {
   sanitizeJournalNotesList,
 } from './utils/userBackup';
 import { formatLocalizedDigits, LanguageProvider, useLanguage } from './utils/i18n';
+import { useModalFocusTrap } from './utils/phase3Helpers';
 import { useFirebaseAuth } from './components/FirebaseProvider';
 import { saveUserBackupToCloud } from './data/firestoreCloudSync';
 import { BOOKMARKS_UPDATED_EVENT } from './utils/bookmarksStore';
@@ -83,6 +84,9 @@ import {
   saveLastReadingPosition,
 } from './utils/appTheme';
 import { splitArabicMatchSegments } from './utils/phase2Helpers';
+import { handleTabListKeyNavigation } from './utils/phase9Helpers';
+import { SURAH_PICKER_TABS, SURAH_REVELATION_FILTERS } from './utils/phase10Helpers';
+import { formatActiveViewAnnouncement } from './utils/phase12Helpers';
 
 const TadabburModal = lazy(() => import('./components/TadabburModal').then((m) => ({ default: m.TadabburModal })));
 const SocialShareModal = lazy(() => import('./components/SocialShareModal').then((m) => ({ default: m.SocialShareModal })));
@@ -132,7 +136,7 @@ const LazySectionErrorCard: React.FC<{ onRetry: () => void }> = ({ onRetry }) =>
       <button
         type="button"
         onClick={onRetry}
-        className="min-h-[42px] py-2.5 px-6 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/45 text-[#F6EFDD] font-bold text-xs flex items-center gap-2 shadow-lg transition-all cursor-pointer"
+        className="min-h-[42px] py-2.5 px-6 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/45 text-[#F6EFDD] font-bold text-xs flex items-center gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
       >
         <RefreshCw className="w-4 h-4" />
         <span>{t('إعادة المحاولة', 'Try Again')}</span>
@@ -291,6 +295,9 @@ function AppContent() {
     return sanitizeCustomDockOrder(saved) ?? [...DEFAULT_CUSTOM_DOCK_ORDER];
   });
   const [isDockCustomizeOpen, setIsDockCustomizeOpen] = useState<boolean>(false);
+  const surahPickerDialogRef = useRef<HTMLDivElement | null>(null);
+  const dockCustomizeDialogRef = useRef<HTMLDivElement | null>(null);
+  const mobileMoreDrawerRef = useRef<HTMLDivElement | null>(null);
 
   // Modals state
   const [tadabburAyah, setTadabburAyah] = useState<Ayah | null>(null);
@@ -311,6 +318,8 @@ function AppContent() {
   const [pickerTab, setPickerTab] = useState<'surahs' | 'ayahs'>('surahs');
   const [surahSearchTerm, setSurahSearchTerm] = useState<string>('');
   const [surahRevelationFilter, setSurahRevelationFilter] = useState<'all' | 'meccan' | 'medinan' | 'juz30'>('all');
+  const surahPickerTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const surahFilterTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [ayahSearchQuery, setAyahSearchQuery] = useState<string>('');
   const [ayahSearchResults, setAyahSearchResults] = useState<QuranSearchMatch[]>([]);
   const [isSearchingAyahs, setIsSearchingAyahs] = useState<boolean>(false);
@@ -515,15 +524,10 @@ function AppContent() {
     }
   }, [activeView]);
 
-  // Close Surah Picker on Escape key
-  useEffect(() => {
-    if (!isSurahPickerOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsSurahPickerOpen(false);
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isSurahPickerOpen]);
+  // Focus traps + Escape handling for Surah Picker, Dock Customization & Mobile More Drawer
+  useModalFocusTrap(isSurahPickerOpen, surahPickerDialogRef, () => setIsSurahPickerOpen(false));
+  useModalFocusTrap(isDockCustomizeOpen, dockCustomizeDialogRef, () => setIsDockCustomizeOpen(false));
+  useModalFocusTrap(isMobileMoreOpen, mobileMoreDrawerRef, () => setIsMobileMoreOpen(false));
 
   // Close Desktop "More" menu on Escape or outside click
   useEffect(() => {
@@ -770,6 +774,100 @@ function AppContent() {
   const handleNavigateToJuz = (juzNumber: number) => {
     const coord = JUZ_START_COORDINATES[juzNumber] || { surah: 1, ayah: 1 };
     handleNavigateToAyah(coord.surah, coord.ayah);
+  };
+
+  const handleLaunchMemorizationAtAyah = (surahNum: number, ayahNum: number) => {
+    setIsPlayingAudio(false);
+    setTadabburAyah(null);
+    setTadabburSurahContext(null);
+    if (surahNum === currentSurahNumber) {
+      setActiveAyahNumber(ayahNum);
+    } else {
+      pendingTargetAyahRef.current = ayahNum;
+      setCurrentSurahNumber(surahNum);
+    }
+    setActiveView('memorization');
+  };
+
+  const handleOpenTadabburForRef = async (input: {
+    surahNumber: number;
+    surahName: string;
+    ayahNumber: number;
+    arabicText?: string;
+    tafsirHint?: string;
+    reflectionText?: string;
+  }) => {
+    const surahMeta = SURAHS_LIST[input.surahNumber - 1];
+    const resolvedName = surahMeta?.name || input.surahName;
+    try {
+      const data =
+        surahData && surahData.meta.number === input.surahNumber
+          ? surahData
+          : await getSurahData(input.surahNumber, riwayah);
+      const found = data.ayahs.find((a) => a.numberInSurah === input.ayahNumber);
+      if (found) {
+        setTadabburSurahContext({ number: data.meta.number, name: data.meta.name });
+        setTadabburAyah(found);
+        return;
+      }
+    } catch {
+      // Fallback to provided inline data below when offline and uncached
+    }
+    setTadabburSurahContext({ number: input.surahNumber, name: resolvedName });
+    setTadabburAyah({
+      numberInSurah: input.ayahNumber,
+      overallNumber: input.ayahNumber,
+      text: input.arabicText || '',
+      tafsir: input.tafsirHint || '',
+      reflectionQuestion: input.reflectionText,
+      juz: surahMeta?.juzNumber || 1,
+      page: surahMeta?.startPage || 1,
+      hizbQuarter: 1,
+    });
+  };
+
+  const handleShareContextualVerse = async (input: {
+    surahNumber: number;
+    surahName: string;
+    ayahNumber: number;
+    arabicText?: string;
+    reflectionText: string;
+    labelAr: string;
+    labelEn: string;
+  }) => {
+    const surahMeta = SURAHS_LIST[input.surahNumber - 1];
+    const resolvedName = surahMeta?.name || input.surahName;
+    let resolvedAyah: Ayah | null = null;
+    if (!input.arabicText) {
+      try {
+        const data =
+          surahData && surahData.meta.number === input.surahNumber
+            ? surahData
+            : await getSurahData(input.surahNumber, riwayah);
+        resolvedAyah = data.ayahs.find((a) => a.numberInSurah === input.ayahNumber) || null;
+      } catch {
+        resolvedAyah = null;
+      }
+    }
+
+    setShareSurahNumber(input.surahNumber);
+    setShareSurahName(resolvedName);
+    setShareReflectionContext({
+      text: input.reflectionText,
+      dir: lang === 'en' ? 'ltr' : 'rtl',
+      label: t(input.labelAr, input.labelEn),
+    });
+    setShareAyah(
+      resolvedAyah || {
+        numberInSurah: input.ayahNumber,
+        overallNumber: input.ayahNumber,
+        text: input.arabicText || input.reflectionText,
+        tafsir: input.reflectionText,
+        juz: surahMeta?.juzNumber || 1,
+        page: surahMeta?.startPage || 1,
+        hizbQuarter: 1,
+      }
+    );
   };
 
   const handlePlayAyahAudio = (ayahNum: number, surahNum?: number) => {
@@ -1096,6 +1194,17 @@ function AppContent() {
 
   return (
     <div className="min-h-screen bg-[#F6EFDD] dark:bg-[#10161f] text-[#1B1A17] dark:text-[#E9E3D3] flex flex-col font-sans selection:bg-[#D9B45A]/30 selection:text-[#1B1A17] dark:selection:text-[#F6EFDD] transition-colors duration-200">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:start-3 focus:z-[70] focus:min-h-[40px] focus:px-4 focus:py-2 focus:rounded-xl focus:bg-[#1F3A6E] focus:text-[#F6EFDD] focus:font-bold focus:text-xs focus:shadow-2xl focus:flex focus:items-center focus:outline-none focus:ring-2 focus:ring-[#D9B45A]"
+      >
+        {t('تخطي إلى المحتوى الرئيسي', 'Skip to main content')}
+      </a>
+
+      <div className="sr-only" aria-live="polite" aria-atomic="true">
+        {formatActiveViewAnnouncement(activeView, lang)}
+      </div>
+
       <OfflineIndicator />
 
       {/* Visible Storage / Quota Failure Warning Banner (F4) */}
@@ -1112,7 +1221,7 @@ function AppContent() {
             type="button"
             onClick={() => setStorageWarning(null)}
             aria-label={t('إغلاق التنبيه', 'Dismiss alert')}
-            className="p-1 rounded-lg hover:bg-rose-200/60 dark:hover:bg-rose-900/50 text-rose-700 dark:text-rose-200 cursor-pointer"
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg hover:bg-rose-200/60 dark:hover:bg-rose-900/50 text-rose-700 dark:text-rose-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
           >
             <X className="w-4 h-4" />
           </button>
@@ -1156,7 +1265,7 @@ function AppContent() {
                 <button
                   type="button"
                   onClick={() => setActiveView('mushaf')}
-                  className="px-3 py-1.5 rounded-lg bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] font-bold text-xs cursor-pointer whitespace-nowrap"
+                  className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] font-bold text-xs cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   {t('متابعة الورد', 'Read Wird')}
                 </button>
@@ -1165,7 +1274,7 @@ function AppContent() {
                 <button
                   type="button"
                   onClick={() => setActiveView('memorization')}
-                  className="px-3 py-1.5 rounded-lg bg-[#D9B45A] hover:bg-[#e3be69] text-[#1B1A17] font-bold text-xs cursor-pointer whitespace-nowrap"
+                  className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#D9B45A] hover:bg-[#e3be69] text-[#1B1A17] font-bold text-xs cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F3A6E]"
                 >
                   {t('مراجعة الحفظ', 'Review Hifz')}
                 </button>
@@ -1174,9 +1283,9 @@ function AppContent() {
                 type="button"
                 onClick={() => setReminderPrefs(dismissDailyReminderForToday())}
                 aria-label={t('إخفاء التذكير لليوم', 'Dismiss reminder for today')}
-                className="p-1.5 rounded-lg text-[#5C5549] dark:text-slate-300 hover:bg-[#E4D7BA] dark:hover:bg-slate-800 cursor-pointer"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#5C5549] dark:text-slate-300 hover:bg-[#E4D7BA] dark:hover:bg-slate-800 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
           </div>
@@ -1221,6 +1330,7 @@ function AppContent() {
                   <button
                     key={tab.id}
                     type="button"
+                    aria-current={isActive ? 'page' : undefined}
                     onClick={() => {
                       setActiveView(tab.id as ActiveView);
                       setIsDesktopMoreOpen(false);
@@ -1328,11 +1438,12 @@ function AppContent() {
                                   key={item.id}
                                   type="button"
                                   role="menuitem"
+                                  aria-current={isSelected ? 'page' : undefined}
                                   onClick={() => {
                                     setActiveView(item.id);
                                     setIsDesktopMoreOpen(false);
                                   }}
-                                  className={`w-full text-start p-2 rounded-xl flex items-center gap-3 transition-colors cursor-pointer ${
+                                  className={`w-full min-h-[44px] text-start p-2 rounded-xl flex items-center gap-3 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                                     isSelected
                                       ? 'bg-[#1F3A6E] dark:bg-[#1F3A6E]/60 text-[#F6EFDD] dark:text-[#D9B45A] border border-[#648CD4]/45'
                                       : 'text-[#1B1A17] dark:text-[#E9E3D3] hover:bg-[#EFE6D1] dark:hover:bg-slate-800/80 border border-transparent'
@@ -1370,11 +1481,12 @@ function AppContent() {
                                   key={item.id}
                                   type="button"
                                   role="menuitem"
+                                  aria-current={isSelected ? 'page' : undefined}
                                   onClick={() => {
                                     setActiveView(item.id);
                                     setIsDesktopMoreOpen(false);
                                   }}
-                                  className={`w-full text-start p-2 rounded-xl flex items-center gap-3 transition-colors cursor-pointer ${
+                                  className={`w-full min-h-[44px] text-start p-2 rounded-xl flex items-center gap-3 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                                     isSelected
                                       ? 'bg-[#1F3A6E] dark:bg-[#1F3A6E]/60 text-[#F6EFDD] dark:text-[#D9B45A] border border-[#648CD4]/45'
                                       : 'text-[#1B1A17] dark:text-[#E9E3D3] hover:bg-[#EFE6D1] dark:hover:bg-slate-800/80 border border-transparent'
@@ -1408,7 +1520,7 @@ function AppContent() {
                                 setIsDesktopMoreOpen(false);
                                 setIsDockCustomizeOpen(true);
                               }}
-                              className="w-full text-start p-2 rounded-xl flex items-center gap-2.5 text-[#1B1A17] dark:text-[#E9E3D3] hover:bg-[#EFE6D1] dark:hover:bg-slate-800/80 transition-colors cursor-pointer text-xs font-bold"
+                              className="w-full min-h-[44px] text-start p-2 rounded-xl flex items-center gap-2.5 text-[#1B1A17] dark:text-[#E9E3D3] hover:bg-[#EFE6D1] dark:hover:bg-slate-800/80 transition-colors cursor-pointer text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                             >
                               <span className="w-8 h-8 rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-400 flex items-center justify-center shrink-0 border border-amber-500/20">
                                 <Settings className="w-4 h-4" />
@@ -1439,7 +1551,7 @@ function AppContent() {
                 onClick={toggleLang}
                 aria-label={t('Switch interface to English', 'التبديل إلى الواجهة العربية')}
                 title={t('Switch to English', 'التبديل إلى العربية')}
-                className="min-w-[38px] min-h-[38px] flex items-center justify-center gap-1.5 px-2.5 rounded-xl bg-white/90 dark:bg-slate-900 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 border border-[#D9B45A]/30 dark:border-slate-800 text-[#1B1A17] dark:text-[#F6EFDD] text-xs font-bold transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center gap-1.5 px-2.5 rounded-xl bg-white/90 dark:bg-slate-900 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 border border-[#D9B45A]/30 dark:border-slate-800 text-[#1B1A17] dark:text-[#F6EFDD] text-xs font-bold transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <Languages className="w-3.5 h-3.5 text-[#8A6418] dark:text-[#D9B45A] shrink-0" />
                 <span>{lang === 'ar' ? 'EN' : 'عربي'}</span>
@@ -1458,7 +1570,7 @@ function AppContent() {
                     ? t('الوضع النهاري الدافئ', 'Warm Day Mode')
                     : t('الوضع الليلي الهادي', 'Calm Night Mode')
                 }
-                className="min-w-[38px] min-h-[38px] flex items-center justify-center gap-1.5 px-2.5 rounded-xl bg-white/90 dark:bg-slate-900 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 border border-[#D9B45A]/30 dark:border-slate-800 text-[#1B1A17] dark:text-[#F6EFDD] text-xs font-semibold transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center gap-1.5 px-2.5 rounded-xl bg-white/90 dark:bg-slate-900 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 border border-[#D9B45A]/30 dark:border-slate-800 text-[#1B1A17] dark:text-[#F6EFDD] text-xs font-semibold transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {appTheme === 'dark' ? (
                   <Sun className="w-4 h-4 text-[#D9B45A] shrink-0" />
@@ -1479,7 +1591,7 @@ function AppContent() {
                       setPersonalKhatmaPlan(loadPersonalKhatmaPlan());
                       setIsKhatmaPlannerOpen(true);
                     }}
-                    className={`min-h-[38px] flex items-center gap-1.5 py-2 px-3 sm:px-3.5 rounded-xl border text-xs font-bold whitespace-nowrap shrink-0 shadow-sm transition-colors cursor-pointer tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                    className={`min-h-[40px] flex items-center gap-1.5 py-2 px-3 sm:px-3.5 rounded-xl border text-xs font-bold whitespace-nowrap shrink-0 shadow-sm transition-colors cursor-pointer tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                       wirdSummary.hasPlan && wirdSummary.isTodayComplete
                         ? 'bg-emerald-700 dark:bg-emerald-950/80 hover:bg-emerald-800 dark:hover:bg-emerald-900 border-emerald-500/50 text-white dark:text-emerald-200'
                         : 'bg-[#1F3A6E] hover:bg-[#2E5499] border-[#648CD4]/45 text-[#F6EFDD]'
@@ -1523,7 +1635,10 @@ function AppContent() {
       )}
 
       {/* Main Viewport Content */}
-      <main className={`flex-1 w-full mx-auto transition-all ${
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className={`flex-1 w-full mx-auto transition-all focus:outline-none ${
         isFullScreenReading
           ? 'p-0 max-w-full m-0'
           : activeView === 'mushaf'
@@ -1565,7 +1680,7 @@ function AppContent() {
                 <button
                   type="button"
                   onClick={() => setSurahReloadTrigger(c => c + 1)}
-                  className="min-h-[42px] py-2.5 px-6 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/45 text-[#F6EFDD] font-bold text-xs flex items-center gap-2 shadow-lg transition-all cursor-pointer"
+                  className="min-h-[42px] py-2.5 px-6 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/45 text-[#F6EFDD] font-bold text-xs flex items-center gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <RefreshCw className="w-4 h-4" />
                   <span>{t('إعادة المحاولة الآن', 'Retry Now')}</span>
@@ -1699,6 +1814,7 @@ function AppContent() {
                     currentRepeat={memorizationCurrentRepeat}
                     playbackCycleEvent={memorizationPlaybackCycle}
                     reciterName={selectedReciter.name}
+                    reciterServerKey={selectedReciter.serverKey}
                   />
                 ) : (
                   <div className="p-16 text-center rounded-2xl bg-[#FBF7EE] dark:bg-[#10161f]/60 border border-[#D9B45A]/25 dark:border-slate-800 flex flex-col items-center justify-center space-y-3">
@@ -1759,29 +1875,42 @@ function AppContent() {
                   activeAudioSurahNumber={currentSurahNumber}
                   activeAudioAyahNumber={activeAyahNumber}
                   isPlayingAudio={isPlayingAudio}
+                  onOpenTadabbur={(verse) =>
+                    handleOpenTadabburForRef({
+                      surahNumber: verse.surahNumber,
+                      surahName: verse.surahName,
+                      ayahNumber: verse.ayahNumber,
+                      arabicText: verse.arabicText,
+                      tafsirHint: lang === 'en' ? verse.tafsirHintEn || verse.tafsirHint : verse.tafsirHint,
+                      reflectionText: lang === 'en' ? verse.reflectionEn || verse.reflection : verse.reflection,
+                    })
+                  }
+                  onMemorizeAyah={handleLaunchMemorizationAtAyah}
                   onShareVerse={({ surahNumber, surahName, arabicText, ayahNumber, reflectionText }) => {
-                    setShareSurahNumber(surahNumber);
-                    setShareSurahName(surahName);
-                    setShareReflectionContext({
-                      text: reflectionText,
-                      dir: lang === 'en' ? 'ltr' : 'rtl',
-                      label: t('القرآن حياتي · لمسة تدبر', 'Quran & Mood · Reflection'),
-                    });
-                    setShareAyah({
-                      numberInSurah: ayahNumber,
-                      overallNumber: ayahNumber,
-                      text: arabicText,
-                      tafsir: reflectionText,
-                      juz: 1,
-                      page: 1,
-                      hizbQuarter: 1,
+                    handleShareContextualVerse({
+                      surahNumber,
+                      surahName,
+                      arabicText,
+                      ayahNumber,
+                      reflectionText,
+                      labelAr: 'القرآن حياتي · لمسة تدبر',
+                      labelEn: 'Quran & Mood · Reflection',
                     });
                   }}
                 />
               )}
 
               {activeView === 'analytics' && (
-                <FaithAnalytics onBackupRestored={handleBackupRestored} />
+                <FaithAnalytics
+                  onBackupRestored={handleBackupRestored}
+                  onNavigateView={(view) => setActiveView(view)}
+                  onNavigateToAyah={handleNavigateToAyah}
+                  onStartHifzReview={handleLaunchMemorizationAtAyah}
+                  onOpenKhatmaPlanner={() => {
+                    setPersonalKhatmaPlan(loadPersonalKhatmaPlan());
+                    setIsKhatmaPlannerOpen(true);
+                  }}
+                />
               )}
 
               {activeView === 'khatma' && (
@@ -1814,6 +1943,18 @@ function AppContent() {
                   activeAudioSurahNumber={currentSurahNumber}
                   activeAudioAyahNumber={activeAyahNumber}
                   isPlayingAudio={isPlayingAudio}
+                  onOpenMushaf={() => setActiveView('mushaf')}
+                  onShareVerse={({ surahNumber, surahName, ayahNumber, arabicText, reflectionText }) => {
+                    handleShareContextualVerse({
+                      surahNumber,
+                      surahName,
+                      ayahNumber,
+                      arabicText,
+                      reflectionText,
+                      labelAr: 'مفكرتي · خاطرة تدبر',
+                      labelEn: 'Journal · Reflection',
+                    });
+                  }}
                 />
               )}
             </Suspense>
@@ -1946,11 +2087,12 @@ function AppContent() {
               <button
                 key={tab.id}
                 type="button"
+                aria-current={isActive ? 'page' : undefined}
                 onClick={() => {
                   setActiveView(tab.id as ActiveView);
                   setIsMobileMoreOpen(false);
                 }}
-                className={`min-h-[44px] flex flex-col items-center justify-center flex-1 py-1 rounded-xl transition-all cursor-pointer ${
+                className={`min-h-[44px] flex flex-col items-center justify-center flex-1 py-1 rounded-xl transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   isActive
                     ? 'text-[#8A6418] dark:text-[#D9B45A] font-bold'
                     : 'text-[#4A4338] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
@@ -1971,7 +2113,7 @@ function AppContent() {
             type="button"
             onClick={() => setIsMobileMoreOpen(!isMobileMoreOpen)}
             aria-expanded={isMobileMoreOpen}
-            className={`min-h-[44px] flex flex-col items-center justify-center flex-1 py-1 rounded-xl transition-all cursor-pointer ${
+            className={`min-h-[44px] flex flex-col items-center justify-center flex-1 py-1 rounded-xl transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
               isMobileMoreOpen || ['kids', 'translations', 'mood', 'analytics', 'tajweed', 'journal'].includes(activeView)
                 ? 'text-[#8A6418] dark:text-[#D9B45A] font-bold'
                 : 'text-[#4A4338] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
@@ -1997,7 +2139,13 @@ function AppContent() {
             onClick={() => setIsMobileMoreOpen(false)}
           />
 
-          <div className="lg:hidden fixed bottom-0 left-0 right-0 z-50 max-h-[85vh] bg-[#FBF7EE] dark:bg-[#10161f] border-t border-[#D9B45A]/35 rounded-t-3xl shadow-2xl p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] overflow-y-auto animate-in slide-from-bottom duration-250 space-y-4">
+          <div
+            ref={mobileMoreDrawerRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('أقسام بيان القرآنية', 'Bayan Sections')}
+            className="lg:hidden fixed bottom-0 left-0 right-0 z-50 max-h-[85vh] bg-[#FBF7EE] dark:bg-[#10161f] border-t border-[#D9B45A]/35 rounded-t-3xl shadow-2xl p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] overflow-y-auto animate-in slide-from-bottom duration-250 space-y-4"
+          >
             <div className="w-12 h-1.5 bg-[#D9B45A]/40 dark:bg-slate-700 rounded-full mx-auto" />
 
             <div className="flex items-center justify-between pb-2 border-b border-[#D9B45A]/20 dark:border-slate-800">
@@ -2011,7 +2159,7 @@ function AppContent() {
                 type="button"
                 onClick={() => setIsMobileMoreOpen(false)}
                 aria-label={t('إغلاق القائمة', 'Close menu')}
-                className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2060,11 +2208,12 @@ function AppContent() {
                       <button
                         key={item.id}
                         type="button"
+                        aria-current={isActive ? 'page' : undefined}
                         onClick={() => {
                           setActiveView(item.id as ActiveView);
                           setIsMobileMoreOpen(false);
                         }}
-                        className={`p-3 rounded-2xl border text-start transition-all flex flex-col gap-2 cursor-pointer ${
+                        className={`min-h-[44px] p-3 rounded-2xl border text-start transition-all flex flex-col gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                           isActive
                             ? 'bg-[#1F3A6E] dark:bg-[#1F3A6E]/55 border-[#D9B45A] text-[#F6EFDD] shadow-md'
                             : 'bg-white dark:bg-slate-950/70 border-[#D9B45A]/25 dark:border-slate-800 text-[#1B1A17] dark:text-slate-200 hover:border-[#D9B45A]/50 dark:hover:border-slate-700'
@@ -2123,6 +2272,7 @@ function AppContent() {
                       <button
                         key={item.id}
                         type="button"
+                        aria-current={isActive ? 'page' : undefined}
                         onClick={() => {
                           if (item.action) {
                             item.action();
@@ -2131,7 +2281,7 @@ function AppContent() {
                             setIsMobileMoreOpen(false);
                           }
                         }}
-                        className={`p-3 rounded-2xl border text-start transition-all flex flex-col gap-2 cursor-pointer ${
+                        className={`min-h-[44px] p-3 rounded-2xl border text-start transition-all flex flex-col gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                           isActive
                             ? 'bg-[#1F3A6E] dark:bg-[#1F3A6E]/55 border-[#D9B45A] text-[#F6EFDD] shadow-md'
                             : 'bg-white dark:bg-slate-950/70 border-[#D9B45A]/25 dark:border-slate-800 text-[#1B1A17] dark:text-slate-200 hover:border-[#D9B45A]/50 dark:hover:border-slate-700'
@@ -2153,12 +2303,12 @@ function AppContent() {
 
             <div className="pt-2 border-t border-[#D9B45A]/20 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-[#5C5549] dark:text-slate-400">
               <span className="text-[11px]">{t('وقف خيري لوجه الله تعالى', 'Charitable Sadaqah Jariyah project')}</span>
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
                   onClick={toggleLang}
                   aria-label={t('Switch interface to English', 'التبديل إلى الواجهة العربية')}
-                  className="min-h-[36px] py-1 px-2.5 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-[#1B1A17] dark:text-[#F6EFDD] font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[40px] py-1.5 px-3 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-[#1B1A17] dark:text-[#F6EFDD] font-bold text-xs flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <Languages className="w-3.5 h-3.5 text-[#8A6418] dark:text-[#D9B45A]" />
                   <span>{lang === 'ar' ? 'EN' : 'عربي'}</span>
@@ -2166,7 +2316,7 @@ function AppContent() {
                 <button
                   type="button"
                   onClick={handleToggleAppTheme}
-                  className="min-h-[36px] py-1 px-3 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-[#1B1A17] dark:text-[#F6EFDD] font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[40px] py-1.5 px-3 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-[#1B1A17] dark:text-[#F6EFDD] font-bold text-xs flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   {appTheme === 'dark' ? <Sun className="w-3.5 h-3.5 text-[#D9B45A]" /> : <Moon className="w-3.5 h-3.5 text-[#1F3A6E]" />}
                   <span>{appTheme === 'dark' ? t('نهاري', 'Day') : t('ليلي', 'Night')}</span>
@@ -2177,7 +2327,7 @@ function AppContent() {
                     setIsMobileMoreOpen(false);
                     if (!isFullScreenReading) handleToggleFullScreen();
                   }}
-                  className="min-h-[36px] py-1 px-3 rounded-xl bg-[#D9B45A]/15 border border-[#D9B45A]/35 text-[#8A6418] dark:text-[#D9B45A] font-bold text-xs flex items-center gap-1 cursor-pointer"
+                  className="min-h-[40px] py-1.5 px-3 rounded-xl bg-[#D9B45A]/15 border border-[#D9B45A]/35 text-[#8A6418] dark:text-[#D9B45A] font-bold text-xs flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <Maximize2 className="w-3.5 h-3.5" />
                   <span>{t('ملء الشاشة', 'Fullscreen')}</span>
@@ -2188,7 +2338,7 @@ function AppContent() {
                     setIsMobileMoreOpen(false);
                     setIsDockCustomizeOpen(true);
                   }}
-                  className="min-h-[36px] py-1 px-3 rounded-xl bg-[#EFE6D1] dark:bg-slate-800 border border-[#8A6418]/30 dark:border-slate-700 text-[#1B1A17] dark:text-[#F6EFDD] font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[40px] py-1.5 px-3 rounded-xl bg-[#EFE6D1] dark:bg-slate-800 border border-[#8A6418]/30 dark:border-slate-700 text-[#1B1A17] dark:text-[#F6EFDD] font-bold text-xs flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <Settings className="w-3.5 h-3.5 text-[#8A6418] dark:text-[#D9B45A]" />
                   <span>{t('ترتيب الشريط', 'Reorder Dock')}</span>
@@ -2207,13 +2357,38 @@ function AppContent() {
           aria-label={t('فهرس السور والبحث في القرآن', 'Surah Index & Quran Search')}
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-in fade-in duration-150"
         >
-          <div className="relative w-full max-w-2xl max-h-[85vh] bg-[#FBF7EE] dark:bg-[#10161f] border border-[#D9B45A]/35 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
-            <div className="p-4 border-b border-[#D9B45A]/20 dark:border-slate-800 bg-[#EFE6D1]/70 dark:bg-[#0b1018] flex items-center justify-between">
-              <div className="flex items-center gap-2">
+          <div
+            ref={surahPickerDialogRef}
+            className="relative w-full max-w-2xl max-h-[85vh] bg-[#FBF7EE] dark:bg-[#10161f] border border-[#D9B45A]/35 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+          >
+            <div className="p-4 border-b border-[#D9B45A]/20 dark:border-slate-800 bg-[#EFE6D1]/70 dark:bg-[#0b1018] flex items-center justify-between gap-2">
+              <div
+                role="tablist"
+                aria-label={t('تبويبات الفهرس والبحث', 'Index and search tabs')}
+                className="flex items-center gap-2"
+              >
                 <button
+                  ref={(el) => { surahPickerTabRefs.current.surahs = el; }}
                   type="button"
+                  role="tab"
+                  aria-selected={pickerTab === 'surahs'}
+                  tabIndex={pickerTab === 'surahs' ? 0 : -1}
                   onClick={() => setPickerTab('surahs')}
-                  className={`min-h-[38px] py-1.5 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  onKeyDown={(e) => {
+                    if (
+                      handleTabListKeyNavigation(
+                        0,
+                        e.key,
+                        SURAH_PICKER_TABS,
+                        dir === 'rtl',
+                        setPickerTab,
+                        surahPickerTabRefs.current
+                      )
+                    ) {
+                      e.preventDefault();
+                    }
+                  }}
+                  className={`min-h-[40px] py-1.5 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                     pickerTab === 'surahs'
                       ? 'bg-[#1F3A6E] text-[#F6EFDD] border border-[#648CD4]/50 shadow'
                       : 'bg-white dark:bg-slate-900 text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white border border-[#D9B45A]/25 dark:border-slate-800'
@@ -2223,9 +2398,27 @@ function AppContent() {
                   <span>{t('فهرس السور (١١٤)', 'Surahs (114)')}</span>
                 </button>
                 <button
+                  ref={(el) => { surahPickerTabRefs.current.ayahs = el; }}
                   type="button"
+                  role="tab"
+                  aria-selected={pickerTab === 'ayahs'}
+                  tabIndex={pickerTab === 'ayahs' ? 0 : -1}
                   onClick={() => setPickerTab('ayahs')}
-                  className={`min-h-[38px] py-1.5 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  onKeyDown={(e) => {
+                    if (
+                      handleTabListKeyNavigation(
+                        1,
+                        e.key,
+                        SURAH_PICKER_TABS,
+                        dir === 'rtl',
+                        setPickerTab,
+                        surahPickerTabRefs.current
+                      )
+                    ) {
+                      e.preventDefault();
+                    }
+                  }}
+                  className={`min-h-[40px] py-1.5 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                     pickerTab === 'ayahs'
                       ? 'bg-[#D9B45A] text-[#1B1A17] shadow'
                       : 'bg-white dark:bg-slate-900 text-[#3F3A32] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white border border-[#D9B45A]/25 dark:border-slate-800'
@@ -2239,7 +2432,7 @@ function AppContent() {
                 type="button"
                 onClick={() => setIsSurahPickerOpen(false)}
                 aria-label={t('إغلاق الفهرس', 'Close index')}
-                className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 cursor-pointer"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2256,34 +2449,56 @@ function AppContent() {
                       onChange={(e) => setSurahSearchTerm(e.target.value)}
                       placeholder={t('ابحث باسم السورة، رقمها، أو الجزء...', 'Search by Surah name, number, or Juz...')}
                       aria-label={t('ابحث باسم السورة، رقمها، أو الجزء', 'Search by Surah name, number, or Juz')}
-                      className="w-full min-h-[42px] ps-10 pe-10 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-xs text-[#1B1A17] dark:text-[#F6EFDD] outline-none focus:border-[#D9B45A]"
+                      className="w-full min-h-[42px] ps-10 pe-11 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-xs text-[#1B1A17] dark:text-[#F6EFDD] outline-none focus:border-[#D9B45A] focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     />
                     {surahSearchTerm && (
                       <button
                         type="button"
                         onClick={() => setSurahSearchTerm('')}
                         aria-label={t('مسح البحث', 'Clear search')}
-                        className="absolute end-1.5 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 cursor-pointer"
+                        className="absolute end-1 top-1/2 -translate-y-1/2 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
                     )}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div
+                    role="tablist"
+                    aria-label={t('تصفية السور حسب النزول', 'Filter Surahs by revelation')}
+                    className="flex flex-wrap items-center gap-1.5"
+                  >
                     {([
                       { id: 'all', label: t(`الكل (${formatLocalizedDigits(114, lang)})`, 'All (114)') },
                       { id: 'meccan', label: t('مكية', 'Meccan') },
                       { id: 'medinan', label: t('مدنية', 'Medinan') },
                       { id: 'juz30', label: t('جزء عمّ', 'Juz 30') },
-                    ] as const).map((chip) => {
+                    ] as const).map((chip, chipIdx) => {
                       const active = surahRevelationFilter === chip.id;
                       return (
                         <button
                           key={chip.id}
+                          ref={(el) => { surahFilterTabRefs.current[chip.id] = el; }}
                           type="button"
+                          role="tab"
+                          aria-selected={active}
+                          tabIndex={active ? 0 : -1}
                           onClick={() => setSurahRevelationFilter(chip.id)}
-                          className={`min-h-[36px] px-3 py-1 rounded-xl border text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                          onKeyDown={(e) => {
+                            if (
+                              handleTabListKeyNavigation(
+                                chipIdx,
+                                e.key,
+                                SURAH_REVELATION_FILTERS,
+                                dir === 'rtl',
+                                setSurahRevelationFilter,
+                                surahFilterTabRefs.current
+                              )
+                            ) {
+                              e.preventDefault();
+                            }
+                          }}
+                          className={`min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-bold transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                             active
                               ? 'bg-[#1F3A6E] text-[#F6EFDD] border-[#648CD4]/60 shadow-xs'
                               : 'bg-white dark:bg-slate-950/70 text-[#5C5549] dark:text-slate-300 border-[#D9B45A]/25 dark:border-slate-800 hover:border-[#D9B45A]/60'
@@ -2307,7 +2522,7 @@ function AppContent() {
                         setSurahSearchTerm('');
                         setSurahRevelationFilter('all');
                       }}
-                      className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-[#EFE6D1] dark:bg-slate-800 text-[#1B1A17] dark:text-[#F6EFDD] font-bold cursor-pointer"
+                      className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#EFE6D1] dark:bg-slate-800 text-[#1B1A17] dark:text-[#F6EFDD] font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       {t('إظهار كل السور', 'Show all Surahs')}
                     </button>
@@ -2325,7 +2540,7 @@ function AppContent() {
                             setIsSurahPickerOpen(false);
                             setSurahSearchTerm('');
                           }}
-                          className={`min-h-[48px] p-2.5 rounded-xl border text-start transition-all flex items-center justify-between cursor-pointer ${
+                          className={`min-h-[48px] p-2.5 rounded-xl border text-start transition-all flex items-center justify-between cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                             isSelected
                               ? 'bg-[#1F3A6E] dark:bg-[#1F3A6E]/60 border-[#D9B45A] text-[#F6EFDD] font-bold'
                               : 'bg-white dark:bg-slate-950/60 border-[#D9B45A]/25 dark:border-slate-800 text-[#1B1A17] dark:text-slate-200 hover:border-[#D9B45A]/50 dark:hover:border-slate-700 hover:bg-[#EFE6D1]/70 dark:hover:bg-slate-900'
@@ -2368,14 +2583,14 @@ function AppContent() {
                       onChange={(e) => setAyahSearchQuery(e.target.value)}
                       placeholder={t('اكتب كلمة أو جزءاً من آية للبحث في المصحف الشريف كله...', 'Enter an Arabic word or phrase to search across the Quran...')}
                       aria-label={t('البحث في آيات القرآن', 'Search Quran Ayahs')}
-                      className="w-full min-h-[42px] ps-10 pe-10 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-xs text-[#1B1A17] dark:text-[#F6EFDD] outline-none focus:border-[#D9B45A]"
+                      className="w-full min-h-[42px] ps-10 pe-11 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-xs text-[#1B1A17] dark:text-[#F6EFDD] outline-none focus:border-[#D9B45A] focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     />
                     {ayahSearchQuery && (
                       <button
                         type="button"
                         onClick={() => setAyahSearchQuery('')}
                         aria-label={t('مسح البحث', 'Clear search')}
-                        className="absolute end-1.5 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 cursor-pointer"
+                        className="absolute end-1 top-1/2 -translate-y-1/2 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
@@ -2445,7 +2660,7 @@ function AppContent() {
                                       handlePlayAyahAudio(match.ayahNumber, match.surahNumber);
                                     }
                                   }}
-                                  className={`min-h-[34px] px-2.5 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                                  className={`min-h-[40px] px-2.5 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                                     isPlayingThisMatch
                                       ? 'bg-[#D9B45A] border-[#8A6418] text-[#1B1A17]'
                                       : 'bg-[#F6EFDD] dark:bg-slate-900 border-[#D9B45A]/30 dark:border-slate-700 text-[#1B1A17] dark:text-[#F6EFDD] hover:border-[#D9B45A]'
@@ -2469,7 +2684,7 @@ function AppContent() {
                                     handleNavigateToAyah(match.surahNumber, match.ayahNumber);
                                     setIsSurahPickerOpen(false);
                                   }}
-                                  className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-[11px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+                                  className="min-h-[40px] px-2.5 py-1 rounded-lg bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-[11px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                                 >
                                   <BookOpen className="w-3 h-3 text-[#D9B45A]" />
                                   <span>{t('انتقال للقراءة', 'Open')}</span>
@@ -2482,7 +2697,7 @@ function AppContent() {
                                 handleNavigateToAyah(match.surahNumber, match.ayahNumber);
                                 setIsSurahPickerOpen(false);
                               }}
-                              className="w-full text-start cursor-pointer hover:opacity-85 transition-opacity"
+                              className="w-full text-start cursor-pointer hover:opacity-85 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] rounded-lg"
                             >
                               <p dir="rtl" lang="ar" className="font-quran text-base sm:text-lg text-[#1B1A17] dark:text-[#F6EFDD] leading-relaxed text-right">
                                 {segments.map((seg, idx) =>
@@ -2539,6 +2754,7 @@ function AppContent() {
               ayah={tadabburAyah}
               surahNumber={resolvedTadabburSurahNumber}
               surahName={resolvedTadabburSurahName}
+              activeRiwayah={riwayah}
               onSaveJournalNote={handleSaveJournalNote}
               savedNote={journalNotes.find(n => n.ayahId === tadabburAyah?.overallNumber)?.text || ''}
               onPlayAyah={(num) => {
@@ -2564,6 +2780,12 @@ function AppContent() {
                 setShareSurahName(resolvedTadabburSurahName);
                 setShareAyah(a);
               }}
+              onNavigateToAyah={(sNum, aNum) => {
+                setTadabburAyah(null);
+                setTadabburSurahContext(null);
+                handleNavigateToAyah(sNum, aNum);
+              }}
+              onMemorizeAyah={handleLaunchMemorizationAtAyah}
             />
           </Suspense>
         );
@@ -2647,8 +2869,16 @@ function AppContent() {
 
       {/* Dock Customization Modal */}
       {isDockCustomizeOpen && (
-        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
-          <div className="relative w-full max-w-lg bg-[#FBF7EE] dark:bg-slate-900 border border-[#8A6418]/30 dark:border-slate-800 rounded-3xl shadow-2xl p-5 sm:p-6 space-y-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('تخصيص الشريط الدائري', 'Customize Circular Dock')}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
+        >
+          <div
+            ref={dockCustomizeDialogRef}
+            className="relative w-full max-w-lg bg-[#FBF7EE] dark:bg-slate-900 border border-[#8A6418]/30 dark:border-slate-800 rounded-3xl shadow-2xl p-5 sm:p-6 space-y-4"
+          >
             <div className="flex items-center justify-between pb-3 border-b border-[#8A6418]/15 dark:border-slate-800">
               <div className="flex items-center gap-2 text-[#8A6418] dark:text-[#d9b45a] font-bold">
                 <Settings className="w-5 h-5" />
@@ -2660,7 +2890,7 @@ function AppContent() {
                 type="button"
                 aria-label={t('إغلاق', 'Close')}
                 onClick={() => setIsDockCustomizeOpen(false)}
-                className="min-h-[36px] min-w-[36px] p-1 text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white rounded-xl hover:bg-[#EFE6D1] dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+                className="min-h-[40px] min-w-[40px] p-1 text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white rounded-xl hover:bg-[#EFE6D1] dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2721,7 +2951,7 @@ function AppContent() {
                           }}
                           aria-label={t('نقل للمقدمة الأولى', 'Move to top')}
                           title={t('نقل للمركز الأول فوراً', 'Move to first slot')}
-                          className="min-h-[34px] px-2 rounded-xl bg-white dark:bg-slate-800 border border-[#8A6418]/20 dark:border-slate-700 text-[#1F3A6E] dark:text-[#D9B45A] hover:bg-[#EFE6D1] dark:hover:bg-slate-700 text-xs font-bold flex items-center justify-center cursor-pointer"
+                          className="min-h-[40px] px-2.5 rounded-xl bg-white dark:bg-slate-800 border border-[#8A6418]/20 dark:border-slate-700 text-[#1F3A6E] dark:text-[#D9B45A] hover:bg-[#EFE6D1] dark:hover:bg-slate-700 text-xs font-bold flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                         >
                           {t('الأول', 'Top')}
                         </button>
@@ -2739,7 +2969,7 @@ function AppContent() {
                           notifyPersonalDataChanged('prefs');
                         }}
                         aria-label={t('تحريك لأعلى', 'Move Up')}
-                        className="min-h-[34px] min-w-[34px] p-1.5 rounded-xl bg-[#EFE6D1] dark:bg-slate-800 disabled:opacity-30 text-[#1B1A17] dark:text-slate-200 hover:bg-[#E4D7BA] dark:hover:bg-slate-700 flex items-center justify-center cursor-pointer font-bold"
+                        className="min-h-[40px] min-w-[40px] p-1.5 rounded-xl bg-[#EFE6D1] dark:bg-slate-800 disabled:opacity-30 text-[#1B1A17] dark:text-slate-200 hover:bg-[#E4D7BA] dark:hover:bg-slate-700 flex items-center justify-center cursor-pointer font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
                         ↑
                       </button>
@@ -2756,7 +2986,7 @@ function AppContent() {
                           notifyPersonalDataChanged('prefs');
                         }}
                         aria-label={t('تحريك لأسفل', 'Move Down')}
-                        className="min-h-[34px] min-w-[34px] p-1.5 rounded-xl bg-[#EFE6D1] dark:bg-slate-800 disabled:opacity-30 text-[#1B1A17] dark:text-slate-200 hover:bg-[#E4D7BA] dark:hover:bg-slate-700 flex items-center justify-center cursor-pointer font-bold"
+                        className="min-h-[40px] min-w-[40px] p-1.5 rounded-xl bg-[#EFE6D1] dark:bg-slate-800 disabled:opacity-30 text-[#1B1A17] dark:text-slate-200 hover:bg-[#E4D7BA] dark:hover:bg-slate-700 flex items-center justify-center cursor-pointer font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
                         ↓
                       </button>
@@ -2775,14 +3005,14 @@ function AppContent() {
                   safeLocalStorage.setJSON(CUSTOM_DOCK_ORDER_KEY, defaultOrder);
                   notifyPersonalDataChanged('prefs');
                 }}
-                className="min-h-[38px] py-2 px-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 font-semibold text-xs border border-amber-400/40 cursor-pointer"
+                className="min-h-[40px] py-2 px-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 font-semibold text-xs border border-amber-400/40 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {t('إعادة ضبط الافتراضي', 'Reset Default')}
               </button>
               <button
                 type="button"
                 onClick={() => setIsDockCustomizeOpen(false)}
-                className="min-h-[38px] py-2 px-5 rounded-xl bg-[#1f3a6e] hover:bg-[#274888] text-white font-semibold text-xs cursor-pointer"
+                className="min-h-[40px] py-2 px-5 rounded-xl bg-[#1f3a6e] hover:bg-[#274888] text-white font-semibold text-xs cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {t('تم', 'Done')}
               </button>

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   PenLine,
   Search,
@@ -14,11 +14,16 @@ import {
   Volume2,
   Pause,
   Copy,
+  FileText,
+  Share2,
 } from 'lucide-react';
 import { SURAHS_LIST, getSurahFullTitle } from '../data/quranMetadata';
 import { buildUserBackupPayload } from '../utils/userBackup';
 import { formatLocalizedDigits, useLanguage } from '../utils/i18n';
 import { copyTextToClipboard } from '../utils/phase2Helpers';
+import { formatJournalStudyMarkdown } from '../utils/phase7Helpers';
+import { handleTabListKeyNavigation } from '../utils/phase9Helpers';
+import { JOURNAL_TABS } from '../utils/phase11Helpers';
 import {
   BOOKMARKS_UPDATED_EVENT,
   BOOKMARK_LABELS,
@@ -49,6 +54,14 @@ interface QuranJournalProps {
   activeAudioSurahNumber?: number;
   activeAudioAyahNumber?: number;
   isPlayingAudio?: boolean;
+  onOpenMushaf?: () => void;
+  onShareVerse?: (payload: {
+    surahNumber: number;
+    surahName: string;
+    ayahNumber: number;
+    arabicText?: string;
+    reflectionText: string;
+  }) => void;
 }
 
 export const QuranJournal: React.FC<QuranJournalProps> = ({
@@ -61,13 +74,20 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
   activeAudioSurahNumber,
   activeAudioAyahNumber,
   isPlayingAudio = false,
+  onOpenMushaf,
+  onShareVerse,
 }) => {
   const { lang, isEnglish, t } = useLanguage();
   const [activeTab, setActiveTab] = useState<'notes' | 'bookmarks'>('notes');
+  const tabRefs = useRef<Record<'notes' | 'bookmarks', HTMLButtonElement | null>>({
+    notes: null,
+    bookmarks: null,
+  });
   const [searchTerm, setSearchTerm] = useState('');
   const [editingAyahId, setEditingAyahId] = useState<number | null>(null);
   const [editingDraft, setEditingDraft] = useState<string>('');
   const [copiedNoteId, setCopiedNoteId] = useState<number | null>(null);
+  const [copiedBookmarkSurah, setCopiedBookmarkSurah] = useState<number | null>(null);
 
   const [bookmarks, setBookmarks] = useState<SavedBookmarkEntry[]>(() => loadAllBookmarks());
   const [bookmarkFilter, setBookmarkFilter] = useState<BookmarkCategoryLabel | 'all'>('all');
@@ -128,6 +148,23 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const handleExportMarkdownNotes = () => {
+    const markdown = formatJournalStudyMarkdown({
+      notes,
+      bookmarks,
+      lang,
+    });
+    const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const downloadAnchor = document.createElement('a');
+    downloadAnchor.href = url;
+    downloadAnchor.download = `bayan-study-notes-${new Date().toISOString().slice(0, 10)}.md`;
+    document.body.appendChild(downloadAnchor);
+    downloadAnchor.click();
+    downloadAnchor.remove();
+    URL.revokeObjectURL(url);
+  };
+
   const handleStartEdit = (note: JournalNote) => {
     setEditingAyahId(note.ayahId);
     setEditingDraft(note.text);
@@ -147,7 +184,7 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
     <div className="space-y-6">
       {/* Banner */}
       <div className="p-5 sm:p-6 rounded-2xl bg-gradient-to-l from-[#FBF7EE] via-[#F6EFDD] to-[#EFE6D1] dark:from-[#142038] dark:via-[#10161f] dark:to-[#10161f] border border-[#8A6418]/30 dark:border-[#D9B45A]/25 shadow-xl space-y-4">
-        <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+        <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
           <div className="space-y-1.5">
             <div className="flex items-center gap-2 text-[#8A6418] dark:text-[#D9B45A] text-xs font-bold">
               <PenLine className="w-4 h-4 shrink-0" />
@@ -168,23 +205,59 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
           </div>
 
           {(notes.length > 0 || bookmarks.length > 0) && (
-            <button
-              type="button"
-              onClick={handleExportJournal}
-              className="min-h-[42px] py-2.5 px-4 bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 border border-[#648CD4]/40 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
-            >
-              <Download className="w-4 h-4" />
-              <span>{t('تصدير نسخة احتياطية (.json)', 'Export Backup (.json)')}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleExportMarkdownNotes}
+                className="min-h-[42px] py-2.5 px-3.5 bg-[#FBF7EE] dark:bg-slate-900 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 text-[#1B1A17] dark:text-[#F6EFDD] rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 border border-[#8A6418]/30 dark:border-slate-700 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+              >
+                <FileText className="w-4 h-4 text-[#8A6418] dark:text-[#D9B45A]" />
+                <span>{t('تصدير كملف نصي (.md)', 'Study Notes (.md)')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExportJournal}
+                className="min-h-[42px] py-2.5 px-4 bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 border border-[#648CD4]/40 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+              >
+                <Download className="w-4 h-4" />
+                <span>{t('نسخة احتياطية (.json)', 'Backup (.json)')}</span>
+              </button>
+            </div>
           )}
         </div>
 
         {/* Segmented Workspace Switcher */}
-        <div className="flex flex-wrap items-center gap-1.5 bg-[#EFE6D1] dark:bg-slate-950/80 p-1.5 rounded-xl border border-[#8A6418]/20 dark:border-slate-800 max-w-fit">
+        <div
+          role="tablist"
+          aria-label={t('أقسام المفكرة', 'Journal sections')}
+          className="flex flex-wrap items-center gap-1.5 bg-[#EFE6D1] dark:bg-slate-950/80 p-1.5 rounded-xl border border-[#8A6418]/20 dark:border-slate-800 max-w-fit"
+        >
           <button
+            id="journal-tab-notes"
+            ref={(el) => {
+              tabRefs.current.notes = el;
+            }}
             type="button"
+            role="tab"
+            aria-selected={activeTab === 'notes'}
+            aria-controls="journal-panel-notes"
+            tabIndex={activeTab === 'notes' ? 0 : -1}
             onClick={() => setActiveTab('notes')}
-            className={`min-h-[38px] py-1.5 px-4 rounded-lg text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+            onKeyDown={(e) => {
+              if (
+                handleTabListKeyNavigation(
+                  0,
+                  e.key,
+                  JOURNAL_TABS,
+                  !isEnglish,
+                  setActiveTab,
+                  tabRefs.current
+                )
+              ) {
+                e.preventDefault();
+              }
+            }}
+            className={`min-h-[40px] py-1.5 px-4 rounded-lg text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
               activeTab === 'notes'
                 ? 'bg-[#1F3A6E] text-[#F6EFDD] border border-[#648CD4]/50 shadow-sm'
                 : 'text-[#5C5549] hover:text-[#1B1A17] dark:text-slate-400 dark:hover:text-white'
@@ -200,9 +273,31 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
           </button>
 
           <button
+            id="journal-tab-bookmarks"
+            ref={(el) => {
+              tabRefs.current.bookmarks = el;
+            }}
             type="button"
+            role="tab"
+            aria-selected={activeTab === 'bookmarks'}
+            aria-controls="journal-panel-bookmarks"
+            tabIndex={activeTab === 'bookmarks' ? 0 : -1}
             onClick={() => setActiveTab('bookmarks')}
-            className={`min-h-[38px] py-1.5 px-4 rounded-lg text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+            onKeyDown={(e) => {
+              if (
+                handleTabListKeyNavigation(
+                  1,
+                  e.key,
+                  JOURNAL_TABS,
+                  !isEnglish,
+                  setActiveTab,
+                  tabRefs.current
+                )
+              ) {
+                e.preventDefault();
+              }
+            }}
+            className={`min-h-[40px] py-1.5 px-4 rounded-lg text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
               activeTab === 'bookmarks'
                 ? 'bg-[#1F3A6E] text-[#F6EFDD] border border-[#648CD4]/50 shadow-sm'
                 : 'text-[#5C5549] hover:text-[#1B1A17] dark:text-slate-400 dark:hover:text-white'
@@ -237,8 +332,8 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
                 : t('ابحث في العلامات المرجعية باسم السورة أو نص الآية...', 'Search bookmarks by Surah or Ayah text...')
             }
             aria-label={t('بحث في المفكرة والعلامات المرجعية', 'Search journal and bookmarks')}
-            className={`w-full min-h-[44px] py-3 rounded-xl bg-white dark:bg-[#10161f] border border-[#8A6418]/25 dark:border-slate-700/80 focus:border-[#8A6418] dark:focus:border-[#D9B45A] focus:ring-1 focus:ring-[#D9B45A] text-sm text-[#1B1A17] dark:text-[#F6EFDD] placeholder:text-[#5C5549]/70 dark:placeholder:text-slate-400 outline-none ${
-              isEnglish ? 'pl-10 pr-10' : 'pr-10 pl-10'
+            className={`w-full min-h-[44px] py-3 rounded-xl bg-white dark:bg-[#10161f] border border-[#8A6418]/25 dark:border-slate-700/80 focus:border-[#8A6418] dark:focus:border-[#D9B45A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] text-sm text-[#1B1A17] dark:text-[#F6EFDD] placeholder:text-[#5C5549]/70 dark:placeholder:text-slate-400 ${
+              isEnglish ? 'pl-10 pr-11' : 'pr-10 pl-11'
             }`}
           />
           {searchTerm && (
@@ -246,11 +341,11 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
               type="button"
               onClick={() => setSearchTerm('')}
               aria-label={t('مسح البحث', 'Clear search')}
-              className={`absolute top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 cursor-pointer ${
-                isEnglish ? 'right-1.5' : 'left-1.5'
+              className={`absolute top-1/2 -translate-y-1/2 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                isEnglish ? 'right-1' : 'left-1'
               }`}
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-4 h-4" />
             </button>
           )}
         </div>
@@ -260,7 +355,8 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
             <button
               type="button"
               onClick={() => setBookmarkFilter('all')}
-              className={`min-h-[38px] py-1.5 px-3 rounded-lg border text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+              aria-pressed={bookmarkFilter === 'all'}
+              className={`min-h-[40px] py-1.5 px-3 rounded-lg border text-xs font-bold transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                 bookmarkFilter === 'all'
                   ? 'bg-[#1F3A6E] border-[#648CD4] text-[#F6EFDD]'
                   : 'bg-[#FBF7EE] dark:bg-[#10161f] border-[#8A6418]/25 dark:border-slate-800 text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
@@ -273,7 +369,8 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
                 key={lbl}
                 type="button"
                 onClick={() => setBookmarkFilter(lbl)}
-                className={`min-h-[38px] py-1.5 px-3 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                aria-pressed={bookmarkFilter === lbl}
+                className={`min-h-[40px] py-1.5 px-3 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   bookmarkFilter === lbl
                     ? 'bg-[#D9B45A]/20 border-[#8A6418] dark:border-[#D9B45A] text-[#8A6418] dark:text-[#D9B45A]'
                     : 'bg-[#FBF7EE] dark:bg-[#10161f] border-[#8A6418]/25 dark:border-slate-800 text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white'
@@ -288,7 +385,8 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
 
       {/* TAB 1: JOURNAL NOTES */}
       {activeTab === 'notes' && (
-        filteredNotes.length === 0 ? (
+        <div id="journal-panel-notes" role="tabpanel" aria-labelledby="journal-tab-notes">
+        {filteredNotes.length === 0 ? (
           <div className="p-10 sm:p-12 text-center rounded-2xl bg-[#FBF7EE] dark:bg-[#10161f]/70 border border-[#8A6418]/25 dark:border-slate-800 space-y-3">
             <div className="w-12 h-12 rounded-full bg-[#EFE6D1] dark:bg-slate-800/80 border border-[#8A6418]/30 dark:border-slate-700 flex items-center justify-center mx-auto text-[#8A6418] dark:text-[#D9B45A]">
               <PenLine className="w-5 h-5" />
@@ -304,6 +402,26 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
                 "While reading in the Mus'haf, tap any Ayah and choose “My Journal” to write down your reflections."
               )}
             </p>
+            {searchTerm.trim() ? (
+              <button
+                type="button"
+                onClick={() => setSearchTerm('')}
+                className="min-h-[40px] py-2 px-4 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-xs font-bold cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+              >
+                {t('مسح البحث', 'Clear Search')}
+              </button>
+            ) : (
+              onOpenMushaf && (
+                <button
+                  type="button"
+                  onClick={onOpenMushaf}
+                  className="min-h-[42px] py-2 px-4 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-xs font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                >
+                  <BookOpen className="w-4 h-4 text-[#D9B45A]" />
+                  <span>{t('فتح المصحف للبدء', "Open Mus'haf")}</span>
+                </button>
+              )
+            )}
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -317,6 +435,10 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
                 : note.surahName
                 ? t(`سورة ${note.surahName}`, `Surah ${note.surahName}`)
                 : null;
+              const resolvedSurah =
+                note.surahNumber ||
+                SURAHS_LIST.find((s) => s.name === note.surahName)?.number;
+              const resolvedAyah = note.ayahNumber || 1;
               return (
                 <div
                   key={note.ayahId}
@@ -325,7 +447,7 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
                   <div>
                     <div className="flex items-center justify-between gap-2 mb-3 pb-2 border-b border-[#8A6418]/15 dark:border-slate-800/80">
                       <div className="flex flex-wrap items-center gap-2 text-xs">
-                        <span className="text-[#8A6418] dark:text-[#D9B45A] font-bold">
+                        <span className="text-[#8A6418] dark:text-[#D9B45A] font-bold tabular-nums">
                           {noteSurahTitle
                             ? `${noteSurahTitle}${
                                 note.ayahNumber
@@ -335,7 +457,7 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
                             : `${t('الآية', 'Ayah')} ${formatLocalizedDigits(note.ayahId, lang)}`}
                         </span>
                         <span aria-hidden="true" className="text-[#5C5549]/50 dark:text-slate-600">·</span>
-                        <span className="text-[11px] text-[#5C5549] dark:text-slate-400 flex items-center gap-1">
+                        <span className="text-[11px] text-[#5C5549] dark:text-slate-400 flex items-center gap-1 tabular-nums">
                           <Calendar className="w-3 h-3" />
                           {note.date}
                         </span>
@@ -358,7 +480,7 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
                           }}
                           aria-label={t('نسخ الخاطرة', 'Copy note')}
                           title={t('نسخ الخاطرة', 'Copy note')}
-                          className={`min-w-[34px] min-h-[34px] p-1.5 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                          className={`min-w-[40px] min-h-[40px] p-1.5 rounded-lg flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                             copiedNoteId === note.ayahId
                               ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/15'
                               : 'text-[#5C5549] dark:text-slate-400 hover:text-[#8A6418] dark:hover:text-[#D9B45A] hover:bg-[#EFE6D1] dark:hover:bg-slate-800'
@@ -366,13 +488,31 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
                         >
                           {copiedNoteId === note.ayahId ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
                         </button>
+                        {onShareVerse && resolvedSurah && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onShareVerse({
+                                surahNumber: resolvedSurah,
+                                surahName: surahMeta?.name || note.surahName || String(resolvedSurah),
+                                ayahNumber: resolvedAyah,
+                                reflectionText: note.text,
+                              })
+                            }
+                            aria-label={t('مشاركة الخاطرة كبطاقة', 'Share note as card')}
+                            title={t('مشاركة كبطاقة', 'Share as card')}
+                            className="min-w-[40px] min-h-[40px] p-1.5 rounded-lg text-[#5C5549] dark:text-slate-400 hover:text-[#8A6418] dark:hover:text-[#D9B45A] hover:bg-[#EFE6D1] dark:hover:bg-slate-800 flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                          >
+                            <Share2 className="w-4 h-4" />
+                          </button>
+                        )}
                         {onUpdateNote && !isEditing && (
                           <button
                             type="button"
                             onClick={() => handleStartEdit(note)}
                             aria-label={t('تعديل الخاطرة', 'Edit note')}
                             title={t('تعديل الخاطرة', 'Edit note')}
-                            className="min-w-[34px] min-h-[34px] p-1.5 rounded-lg text-[#5C5549] dark:text-slate-400 hover:text-[#8A6418] dark:hover:text-[#D9B45A] hover:bg-[#EFE6D1] dark:hover:bg-slate-800 flex items-center justify-center transition-colors cursor-pointer"
+                            className="min-w-[40px] min-h-[40px] p-1.5 rounded-lg text-[#5C5549] dark:text-slate-400 hover:text-[#8A6418] dark:hover:text-[#D9B45A] hover:bg-[#EFE6D1] dark:hover:bg-slate-800 flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                           >
                             <Edit3 className="w-4 h-4" />
                           </button>
@@ -382,7 +522,7 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
                           onClick={() => onDeleteNote(note.ayahId)}
                           aria-label={t('حذف الخاطرة', 'Delete note')}
                           title={t('حذف الخاطرة', 'Delete note')}
-                          className="min-w-[34px] min-h-[34px] p-1.5 rounded-lg text-[#5C5549] dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 flex items-center justify-center transition-colors cursor-pointer"
+                          className="min-w-[40px] min-h-[40px] p-1.5 rounded-lg text-[#5C5549] dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -395,26 +535,40 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
                           rows={4}
                           value={editingDraft}
                           onChange={(e) => setEditingDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.preventDefault();
+                              setEditingAyahId(null);
+                            } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                              e.preventDefault();
+                              handleConfirmEdit(note.ayahId);
+                            }
+                          }}
                           aria-label={t('تعديل نص الخاطرة', 'Edit reflection text')}
-                          className="font-naskh w-full p-3 rounded-xl bg-white dark:bg-slate-950 border border-[#8A6418]/50 dark:border-[#D9B45A]/50 text-[#1B1A17] dark:text-[#F6EFDD] text-base leading-[1.8] resize-none outline-none focus:border-[#8A6418] dark:focus:border-[#D9B45A]"
+                          className="font-naskh w-full p-3 rounded-xl bg-white dark:bg-slate-950 border border-[#8A6418]/50 dark:border-[#D9B45A]/50 text-[#1B1A17] dark:text-[#F6EFDD] text-base leading-[1.8] resize-none focus:border-[#8A6418] dark:focus:border-[#D9B45A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                         />
-                        <div className="flex items-center justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setEditingAyahId(null)}
-                            className="min-h-[34px] py-1 px-3 rounded-lg bg-[#EFE6D1] dark:bg-slate-800 hover:bg-[#E4D7BA] dark:hover:bg-slate-700 text-xs text-[#1B1A17] dark:text-slate-300 flex items-center gap-1 cursor-pointer"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                            <span>{t('إلغاء', 'Cancel')}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleConfirmEdit(note.ayahId)}
-                            className="min-h-[34px] py-1 px-3.5 rounded-lg bg-[#1F3A6E] hover:bg-[#2E5499] text-xs font-bold text-[#F6EFDD] flex items-center gap-1 cursor-pointer"
-                          >
-                            <Check className="w-3.5 h-3.5 text-[#D9B45A]" />
-                            <span>{t('حفظ التعديل', 'Save Changes')}</span>
-                          </button>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] text-[#5C5549] dark:text-slate-400">
+                            {t('Esc للإلغاء · Ctrl+Enter للحفظ', 'Esc to cancel · Ctrl+Enter to save')}
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setEditingAyahId(null)}
+                              className="min-h-[40px] py-1.5 px-3 rounded-lg bg-[#EFE6D1] dark:bg-slate-800 hover:bg-[#E4D7BA] dark:hover:bg-slate-700 text-xs text-[#1B1A17] dark:text-slate-300 flex items-center gap-1 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                              <span>{t('إلغاء', 'Cancel')}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleConfirmEdit(note.ayahId)}
+                              className="min-h-[40px] py-1.5 px-3.5 rounded-lg bg-[#1F3A6E] hover:bg-[#2E5499] text-xs font-bold text-[#F6EFDD] flex items-center gap-1 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                            >
+                              <Check className="w-3.5 h-3.5 text-[#D9B45A]" />
+                              <span>{t('حفظ التعديل', 'Save Changes')}</span>
+                            </button>
+                          </div>
                         </div>
                       </div>
                     ) : (
@@ -425,10 +579,6 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
                   </div>
 
                   {(() => {
-                    const resolvedSurah =
-                      note.surahNumber ||
-                      SURAHS_LIST.find((s) => s.name === note.surahName)?.number;
-                    const resolvedAyah = note.ayahNumber || 1;
                     if (!resolvedSurah || (!onNavigateToAyah && !onPlayAyahAudio)) return null;
                     const isPlayingThis =
                       isPlayingAudio &&
@@ -446,7 +596,7 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
                                 onPlayAyahAudio(resolvedSurah, resolvedAyah);
                               }
                             }}
-                            className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                            className={`min-h-[40px] px-3 rounded-lg border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                               isPlayingThis
                                 ? 'bg-[#D9B45A] border-[#8A6418] text-[#1B1A17]'
                                 : 'bg-[#EFE6D1]/70 dark:bg-slate-900 border-[#8A6418]/25 dark:border-slate-700 text-[#1B1A17] dark:text-slate-200 hover:border-[#D9B45A]'
@@ -469,7 +619,7 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
                           <button
                             type="button"
                             onClick={() => onNavigateToAyah(resolvedSurah, resolvedAyah)}
-                            className="min-h-[36px] px-2.5 rounded-lg text-xs text-[#1F3A6E] dark:text-[#648CD4] hover:text-[#8A6418] dark:hover:text-[#D9B45A] font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                            className="min-h-[40px] px-3 rounded-lg text-xs text-[#1F3A6E] dark:text-[#648CD4] hover:text-[#8A6418] dark:hover:text-[#D9B45A] font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                           >
                             <BookOpen className="w-3.5 h-3.5" />
                             <span>{t('مراجعة الآية في المصحف', "Open Ayah in Mus'haf")}</span>
@@ -482,12 +632,14 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
               );
             })}
           </div>
-        )
+        )}
+        </div>
       )}
 
       {/* TAB 2: UNIFIED BOOKMARKS ACROSS ALL 114 SURAHS */}
       {activeTab === 'bookmarks' && (
-        filteredBookmarks.length === 0 ? (
+        <div id="journal-panel-bookmarks" role="tabpanel" aria-labelledby="journal-tab-bookmarks">
+        {filteredBookmarks.length === 0 ? (
           <div className="p-10 sm:p-12 text-center rounded-2xl bg-[#FBF7EE] dark:bg-[#10161f]/70 border border-[#8A6418]/25 dark:border-slate-800 space-y-3">
             <div className="w-12 h-12 rounded-full bg-[#EFE6D1] dark:bg-slate-800/80 border border-[#8A6418]/30 dark:border-slate-700 flex items-center justify-center mx-auto text-[#8A6418] dark:text-[#D9B45A]">
               <Bookmark className="w-5 h-5" />
@@ -503,6 +655,29 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
                 "From the Mus'haf reader, tap the bookmark icon next to any Ayah to save your place and access it anytime."
               )}
             </p>
+            {bookmarks.length === 0 && onOpenMushaf ? (
+              <button
+                type="button"
+                onClick={onOpenMushaf}
+                className="min-h-[42px] py-2 px-4 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-xs font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+              >
+                <BookOpen className="w-4 h-4 text-[#D9B45A]" />
+                <span>{t('فتح المصحف لحفظ موضع', "Open Mus'haf")}</span>
+              </button>
+            ) : (
+              bookmarks.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchTerm('');
+                    setBookmarkFilter('all');
+                  }}
+                  className="min-h-[40px] py-2 px-4 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-xs font-bold cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                >
+                  {t('عرض كل العلامات', 'Show All Bookmarks')}
+                </button>
+              )
+            )}
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -532,18 +707,66 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
                       )}
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const next = removeSurahBookmark(b.surahNumber);
-                        setBookmarks(next);
-                      }}
-                      aria-label={t(`إزالة العلامة المرجعية من سورة ${b.surahName}`, `Remove bookmark from ${surahTitle}`)}
-                      title={t('حذف العلامة المرجعية', 'Delete Bookmark')}
-                      className="min-w-[34px] min-h-[34px] p-1.5 rounded-lg text-[#5C5549] dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 flex items-center justify-center transition-colors cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const labelStr = getBookmarkDisplayLabel(b.label, lang);
+                          const text = b.ayahSnippet
+                            ? `${surahTitle} · ${t('آية', 'Ayah')} ${b.ayahNumber} (${labelStr})\n﴿ ${b.ayahSnippet} ﴾`
+                            : `${surahTitle} · ${t('آية', 'Ayah')} ${b.ayahNumber} (${labelStr})`;
+                          const ok = await copyTextToClipboard(text);
+                          if (ok) {
+                            setCopiedBookmarkSurah(b.surahNumber);
+                            setTimeout(() => {
+                              setCopiedBookmarkSurah((prev) => (prev === b.surahNumber ? null : prev));
+                            }, 2000);
+                          }
+                        }}
+                        aria-label={t('نسخ تفاصيل العلامة', 'Copy bookmark')}
+                        title={t('نسخ تفاصيل العلامة', 'Copy bookmark')}
+                        className={`min-w-[40px] min-h-[40px] p-1.5 rounded-lg flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                          copiedBookmarkSurah === b.surahNumber
+                            ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/15'
+                            : 'text-[#5C5549] dark:text-slate-400 hover:text-[#8A6418] dark:hover:text-[#D9B45A] hover:bg-[#EFE6D1] dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {copiedBookmarkSurah === b.surahNumber ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                      </button>
+
+                      {onShareVerse && b.ayahSnippet && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onShareVerse({
+                              surahNumber: b.surahNumber,
+                              surahName: surahMeta?.name || b.surahName,
+                              ayahNumber: b.ayahNumber,
+                              arabicText: b.ayahSnippet,
+                              reflectionText: getBookmarkDisplayLabel(b.label, lang),
+                            })
+                          }
+                          aria-label={t('مشاركة الآية كبطاقة', 'Share bookmark as card')}
+                          title={t('مشاركة كبطاقة', 'Share as card')}
+                          className="min-w-[40px] min-h-[40px] p-1.5 rounded-lg text-[#5C5549] dark:text-slate-400 hover:text-[#8A6418] dark:hover:text-[#D9B45A] hover:bg-[#EFE6D1] dark:hover:bg-slate-800 flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                        >
+                          <Share2 className="w-4 h-4" />
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = removeSurahBookmark(b.surahNumber);
+                          setBookmarks(next);
+                        }}
+                        aria-label={t(`إزالة العلامة المرجعية من سورة ${b.surahName}`, `Remove bookmark from ${surahTitle}`)}
+                        title={t('حذف العلامة المرجعية', 'Delete Bookmark')}
+                        className="min-w-[40px] min-h-[40px] p-1.5 rounded-lg text-[#5C5549] dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
 
                   {b.ayahSnippet && (
@@ -562,7 +785,8 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
                           const updated = updateBookmarkLabel(b.surahNumber, lbl);
                           setBookmarks(updated);
                         }}
-                        className={`py-1 px-2.5 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
+                        aria-pressed={b.label === lbl}
+                        className={`min-h-[40px] py-1.5 px-3 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                           b.label === lbl
                             ? 'bg-[#D9B45A]/20 border-[#8A6418] dark:border-[#D9B45A]/60 text-[#8A6418] dark:text-[#D9B45A]'
                             : 'bg-[#EFE6D1] dark:bg-slate-950 border-[#8A6418]/20 dark:border-slate-800 text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-slate-200'
@@ -581,7 +805,7 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
                     activeAudioAyahNumber === b.ayahNumber;
                   return (
                     <div className="pt-2.5 border-t border-[#8A6418]/15 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <span className="text-[11px] text-[#5C5549] dark:text-slate-500">
+                      <span className="text-[11px] text-[#5C5549] dark:text-slate-500 tabular-nums">
                         {t(`حُفظت في ${b.savedAt.slice(0, 10)}`, `Saved ${b.savedAt.slice(0, 10)}`)}
                       </span>
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -595,7 +819,7 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
                                 onPlayAyahAudio(b.surahNumber, b.ayahNumber);
                               }
                             }}
-                            className={`min-h-[36px] px-2.5 rounded-lg border font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                            className={`min-h-[40px] px-3 rounded-lg border font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                               isPlayingThisBookmark
                                 ? 'bg-[#D9B45A] border-[#8A6418] text-[#1B1A17]'
                                 : 'bg-[#EFE6D1]/70 dark:bg-slate-900 border-[#8A6418]/25 dark:border-slate-700 text-[#1B1A17] dark:text-slate-200 hover:border-[#D9B45A]'
@@ -618,7 +842,7 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
                           <button
                             type="button"
                             onClick={() => onNavigateToAyah(b.surahNumber, b.ayahNumber)}
-                            className="min-h-[36px] px-3 rounded-lg bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/40 text-[#F6EFDD] font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                            className="min-h-[40px] px-3 rounded-lg bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/40 text-[#F6EFDD] font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                           >
                             <BookOpen className="w-3.5 h-3.5 text-[#D9B45A]" />
                             <span>{t('متابعة من هذه الآية', 'Resume from Ayah')}</span>
@@ -632,7 +856,8 @@ export const QuranJournal: React.FC<QuranJournalProps> = ({
               );
             })}
           </div>
-        )
+        )}
+        </div>
       )}
     </div>
   );

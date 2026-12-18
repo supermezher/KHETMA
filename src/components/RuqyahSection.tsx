@@ -23,11 +23,26 @@ import {
 import { SURAHS_LIST, getSurahDisplayName } from '../data/quranMetadata';
 import { safeLocalStorage } from '../utils/safeStorage';
 import { formatLocalizedDigits, useLanguage } from '../utils/i18n';
+import { useModalFocusTrap } from '../utils/phase3Helpers';
+import { computeRuqyahDailySummary } from '../utils/phase5Helpers';
+import {
+  areAyahRefsCached,
+  cacheAyahRefsBatch,
+  getCachedAudioBlobUrl,
+} from '../utils/audioOfflineCache';
+import {
+  collectRuqyahAudioRefs,
+  filterRuqyahItems,
+  getLocalDateKey,
+  resolveNextTabIndex,
+  RUQYAH_DAILY_STORAGE_KEY,
+  sanitizeDailyRuqyahCounters,
+} from '../utils/phase8Helpers';
 import {
   ShieldCheck, Sparkles, BookOpen, Heart, Volume2, Copy, Check,
   RotateCcw, Info, Compass, CheckCircle2, Pause, Square,
   SkipForward, ChevronDown, User, RefreshCw, Plus, Trash2, X,
-  AlertCircle
+  AlertCircle, Download, Search
 } from 'lucide-react';
 
 interface RuqyahSectionProps {
@@ -42,7 +57,7 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
 }) => {
   const { lang, isEnglish } = useLanguage();
   const [activeTab, setActiveTab] = useState<TabType>('all');
-  const [counters, setCounters] = useState<Record<string, number>>({});
+  const [searchQuery, setSearchQuery] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Custom User/Developer added Ruqyah items (stored in safeLocalStorage)
@@ -63,6 +78,13 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
 
   // Modal state for adding a new item
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const addModalRef = useRef<HTMLDivElement | null>(null);
+  const restoreModalRef = useRef<HTMLDivElement | null>(null);
+  const [onlyPending, setOnlyPending] = useState(false);
+
+  useModalFocusTrap(isAddModalOpen, addModalRef, () => setIsAddModalOpen(false));
+  useModalFocusTrap(isRestoreConfirmOpen, restoreModalRef, () => setIsRestoreConfirmOpen(false));
+
   const [newItemCategory, setNewItemCategory] = useState<'quranic' | 'prophetic' | 'sakina'>('quranic');
   const [newItemTitle, setNewItemTitle] = useState('');
   const [newItemSource, setNewItemSource] = useState('');
@@ -83,18 +105,17 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1.0);
   const [autoLoopUntilTarget, setAutoLoopUntilTarget] = useState<boolean>(true);
 
-  // Close open modals/menus on Escape key
+  // Close open reciter menu on Escape key (modals are handled by useModalFocusTrap)
   useEffect(() => {
+    if (!isReciterMenuOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (isAddModalOpen) setIsAddModalOpen(false);
-        if (isRestoreConfirmOpen) setIsRestoreConfirmOpen(false);
-        if (isReciterMenuOpen) setIsReciterMenuOpen(false);
+        setIsReciterMenuOpen(false);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isAddModalOpen, isRestoreConfirmOpen, isReciterMenuOpen]);
+  }, [isReciterMenuOpen]);
 
   // Active playing card state
   const [playingItemId, setPlayingItemId] = useState<string | null>(null);
@@ -106,11 +127,36 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
   const [isSpeakingDua, setIsSpeakingDua] = useState<boolean>(false);
   const speechUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
 
-  // Audio element ref
+  // Audio element & offline cache refs
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioBlobUrlRef = useRef<string | null>(null);
+  const audioRequestSeqRef = useRef(0);
+  const tabButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  // Offline Ruqyah audio cache state
+  const [isRuqyahAudioCached, setIsRuqyahAudioCached] = useState(false);
+  const [isCachingRuqyahAudio, setIsCachingRuqyahAudio] = useState(false);
+  const [ruqyahCacheProgress, setRuqyahCacheProgress] = useState<{
+    completed: number;
+    total: number;
+  } | null>(null);
+  const ruqyahCacheAbortRef = useRef<AbortController | null>(null);
 
   // Memoize combined items so downstream effects/renders remain stable
   const allItems: RuqyahItem[] = useMemo(() => [...customItems, ...RUQYAH_ITEMS], [customItems]);
+  const ruqyahAudioRefs = useMemo(() => collectRuqyahAudioRefs(allItems), [allItems]);
+
+  const [counters, setCounters] = useState<Record<string, number>>(() => {
+    const stored = safeLocalStorage.getJSON<unknown>(RUQYAH_DAILY_STORAGE_KEY, null);
+    return sanitizeDailyRuqyahCounters(stored, [...customItems, ...RUQYAH_ITEMS], getLocalDateKey());
+  });
+
+  useEffect(() => {
+    safeLocalStorage.setJSON(RUQYAH_DAILY_STORAGE_KEY, {
+      date: getLocalDateKey(),
+      counters,
+    });
+  }, [counters]);
 
   // Keep latest mutable refs for stable audio event callbacks
   const allItemsRef = useRef(allItems);
@@ -161,20 +207,18 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
     );
   };
 
-  // Filter items based on active tab
-  const filteredItems = allItems.filter((item) => {
-    if (activeTab === 'all') return true;
-    if (activeTab === 'custom') return item.isCustom;
-    if (activeTab === 'quranic') return item.category === 'quranic';
-    if (activeTab === 'prophetic') return item.category === 'prophetic';
-    if (activeTab === 'sakina') return item.category === 'sakina';
-    return true;
-  });
+  // Filter items based on active tab, pending status, and search query
+  const filteredItems = useMemo(
+    () => filterRuqyahItems(allItems, activeTab, onlyPending, counters, searchQuery),
+    [allItems, activeTab, onlyPending, counters, searchQuery]
+  );
 
-  // Calculate completed count
-  const completedCount = allItems.filter(
-    (item) => (counters[item.id] || 0) >= item.repeatTarget
-  ).length;
+  // Calculate daily progress summary
+  const dailySummary = useMemo(
+    () => computeRuqyahDailySummary(allItems, counters),
+    [allItems, counters]
+  );
+  const completedCount = dailySummary.completedCount;
 
   // Repetition counters
   const handleIncrement = (item: RuqyahItem) => {
@@ -226,13 +270,19 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
   // -------------------------------------------------------------
 
   const stopAllAudio = useCallback(() => {
+    audioRequestSeqRef.current += 1;
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.currentTime = 0;
     }
+    if (audioBlobUrlRef.current) {
+      URL.revokeObjectURL(audioBlobUrlRef.current);
+      audioBlobUrlRef.current = null;
+    }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
+    setIsAudioLoading(false);
     setIsPlayingAudio(false);
     setIsSpeakingDua(false);
     setPlayingItemId(null);
@@ -271,7 +321,8 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
   const playAyah = useCallback((itemId: string, sequence: AudioAyahRef[], index: number) => {
     if (!sequence[index]) return;
     const { surah, ayah } = sequence[index];
-    const url = getAyahAudioUrl(selectedReciterRef.current.serverKey, surah, ayah);
+    const networkUrl = getAyahAudioUrl(selectedReciterRef.current.serverKey, surah, ayah);
+    const requestSeq = ++audioRequestSeqRef.current;
 
     setPlayingItemId(itemId);
     setPlayingAyahIndex(index);
@@ -320,26 +371,53 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
         setIsPlayingAudio(false);
         showStatusToast(
           isEnglish
-            ? 'Unable to load recitation audio from server; please check your connection.'
-            : 'تعذر تحميل ملف التلاوة من الخادم، تحقق من اتصال الإنترنت'
+            ? 'Unable to load recitation audio; check connection or cache Ruqyah offline.'
+            : 'تعذر تشغيل التلاوة؛ تحقق من الاتصال أو احفظ آيات الرقية دون اتصال'
         );
       };
       audioRef.current = audio;
     }
 
-    audioRef.current.src = url;
-    audioRef.current.playbackRate = playbackSpeedRef.current;
-    audioRef.current
-      .play()
-      .then(() => {
-        setIsAudioLoading(false);
-        setIsPlayingAudio(true);
-      })
-      .catch((err) => {
-        console.warn('Playback error:', err);
-        setIsAudioLoading(false);
-        setIsPlayingAudio(false);
-      });
+    void (async () => {
+      const cachedBlobUrl = await getCachedAudioBlobUrl(networkUrl);
+      if (requestSeq !== audioRequestSeqRef.current) {
+        if (cachedBlobUrl) URL.revokeObjectURL(cachedBlobUrl);
+        return;
+      }
+
+      if (audioBlobUrlRef.current) {
+        URL.revokeObjectURL(audioBlobUrlRef.current);
+        audioBlobUrlRef.current = null;
+      }
+      if (cachedBlobUrl) {
+        audioBlobUrlRef.current = cachedBlobUrl;
+      }
+
+      const audioEl = audioRef.current;
+      if (!audioEl) {
+        if (cachedBlobUrl) {
+          URL.revokeObjectURL(cachedBlobUrl);
+          audioBlobUrlRef.current = null;
+        }
+        return;
+      }
+
+      audioEl.src = cachedBlobUrl || networkUrl;
+      audioEl.playbackRate = playbackSpeedRef.current;
+      audioEl
+        .play()
+        .then(() => {
+          if (requestSeq !== audioRequestSeqRef.current) return;
+          setIsAudioLoading(false);
+          setIsPlayingAudio(true);
+        })
+        .catch((err) => {
+          console.warn('Playback error:', err);
+          if (requestSeq !== audioRequestSeqRef.current) return;
+          setIsAudioLoading(false);
+          setIsPlayingAudio(false);
+        });
+    })();
   }, [stopAllAudio, showStatusToast, isEnglish]);
 
   useEffect(() => {
@@ -353,9 +431,75 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
     stopAllAudio();
   }, [selectedReciter.serverKey, stopAllAudio]);
 
+  // Inspect offline availability of Quranic Ruqyah audio clips for the selected reciter
+  useEffect(() => {
+    let cancelled = false;
+    void areAyahRefsCached(selectedReciter.serverKey, ruqyahAudioRefs).then((cached) => {
+      if (!cancelled) setIsRuqyahAudioCached(cached);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedReciter.serverKey, ruqyahAudioRefs]);
+
+  const handleToggleCacheRuqyahAudio = async () => {
+    if (isCachingRuqyahAudio) {
+      ruqyahCacheAbortRef.current?.abort();
+      return;
+    }
+
+    const controller = new AbortController();
+    ruqyahCacheAbortRef.current = controller;
+    setIsCachingRuqyahAudio(true);
+    setRuqyahCacheProgress({ completed: 0, total: ruqyahAudioRefs.length });
+
+    try {
+      const res = await cacheAyahRefsBatch(selectedReciter.serverKey, ruqyahAudioRefs, {
+        signal: controller.signal,
+        onProgress: (completed, total) => setRuqyahCacheProgress({ completed, total }),
+      });
+
+      if (res.aborted) {
+        showStatusToast(
+          isEnglish ? 'Offline Ruqyah audio download cancelled.' : 'تم إيقاف تحميل تلاوات الرقية مؤقتاً'
+        );
+      } else if (res.failed === 0) {
+        setIsRuqyahAudioCached(true);
+        showStatusToast(
+          isEnglish
+            ? `Saved all ${res.total} Ruqyah Ayah clips offline for ${getReciterDisplayName(selectedReciter, lang)}.`
+            : `تم حفظ جميع مقاطع الرقية (${formatLocalizedDigits(res.total, lang)} آية) للعمل دون اتصال بصوت ${selectedReciter.name}`
+        );
+      } else {
+        const allReady = await areAyahRefsCached(selectedReciter.serverKey, ruqyahAudioRefs);
+        setIsRuqyahAudioCached(allReady);
+        showStatusToast(
+          isEnglish
+            ? `Saved ${res.cached}/${res.total} clips (${res.failed} failed — check internet).`
+            : `تم حفظ ${formatLocalizedDigits(res.cached, lang)} من ${formatLocalizedDigits(res.total, lang)} مقطع (تعذر ${formatLocalizedDigits(res.failed, lang)})`
+        );
+      }
+    } catch {
+      showStatusToast(
+        isEnglish
+          ? 'Could not cache Ruqyah audio offline in this browser.'
+          : 'تعذر حفظ تلاوات الرقية في ذاكرة المتصفح'
+      );
+    } finally {
+      setIsCachingRuqyahAudio(false);
+      setRuqyahCacheProgress(null);
+      ruqyahCacheAbortRef.current = null;
+    }
+  };
+
   useEffect(() => {
     return () => {
+      ruqyahCacheAbortRef.current?.abort();
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (audioBlobUrlRef.current) {
+        URL.revokeObjectURL(audioBlobUrlRef.current);
+        audioBlobUrlRef.current = null;
+      }
       if (audioRef.current) {
         audioRef.current.pause();
         audioRef.current.onended = null;
@@ -593,8 +737,9 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
 
             <div className="flex items-center gap-2 mt-3">
               <button
+                type="button"
                 onClick={handleOpenAddModal}
-                className="py-1.5 px-3 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-xs font-bold flex items-center gap-1.5 shadow-md transition-all cursor-pointer"
+                className="min-h-[40px] py-2 px-3.5 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-xs font-bold flex items-center gap-1.5 shadow-md transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 title={isEnglish ? 'Add a custom Ruqyah entry' : 'إضافة ورد جديد للرقية الشرعية'}
               >
                 <Plus className="w-3.5 h-3.5 text-[#D9B45A]" />
@@ -603,11 +748,13 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
 
               {completedCount > 0 && (
                 <button
+                  type="button"
                   onClick={handleResetAll}
-                  className="p-1.5 rounded-xl text-[#5C5549] dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-[#E4D7BA] dark:hover:bg-slate-900 transition-colors cursor-pointer"
+                  aria-label={isEnglish ? 'Reset all daily counters' : 'إعادة تصفير عدادات الأوراد'}
+                  className="min-w-[40px] min-h-[40px] p-2 rounded-xl text-[#5C5549] dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-[#E4D7BA] dark:hover:bg-slate-900 flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   title={isEnglish ? 'Reset all daily counters' : 'إعادة تصفير عدادات الأوراد'}
                 >
-                  <RotateCcw className="w-3.5 h-3.5" />
+                  <RotateCcw className="w-4 h-4" />
                 </button>
               )}
             </div>
@@ -653,8 +800,10 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
           {/* Reciter Selector */}
           <div className="relative">
             <button
+              type="button"
               onClick={() => setIsReciterMenuOpen(!isReciterMenuOpen)}
-              className="py-1.5 px-3 rounded-xl bg-[#EFE6D1] dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 hover:border-[#8A6418]/50 dark:hover:border-slate-700 text-xs text-[#1B1A17] dark:text-slate-200 font-bold flex items-center gap-2 transition-colors cursor-pointer"
+              aria-expanded={isReciterMenuOpen}
+              className="min-h-[40px] py-2 px-3 rounded-xl bg-[#EFE6D1] dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 hover:border-[#8A6418]/50 dark:hover:border-slate-700 text-xs text-[#1B1A17] dark:text-slate-200 font-bold flex items-center gap-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               <User className="w-3.5 h-3.5 text-[#8A6418] dark:text-[#D9B45A]" />
               <span>{getReciterDisplayName(selectedReciter, lang)}</span>
@@ -669,6 +818,7 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
                 {RECITERS_LIST.map((r) => (
                   <button
                     key={r.id}
+                    type="button"
                     onClick={() => {
                       setSelectedReciter(r);
                       setIsReciterMenuOpen(false);
@@ -679,7 +829,7 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
                         }
                       }
                     }}
-                    className={`w-full text-start px-3 py-2 rounded-xl text-xs flex items-center justify-between transition-colors cursor-pointer ${
+                    className={`w-full min-h-[40px] text-start px-3 py-2 rounded-xl text-xs flex items-center justify-between transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                       selectedReciter.id === r.id
                         ? 'bg-[#1F3A6E] text-[#F6EFDD] font-bold'
                         : 'text-[#1B1A17] dark:text-slate-300 hover:bg-[#EFE6D1] dark:hover:bg-slate-900'
@@ -695,10 +845,53 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
             )}
           </div>
 
+          {/* Cache Ruqyah Quranic Verses Offline */}
+          {ruqyahAudioRefs.length > 0 && (
+            <button
+              type="button"
+              onClick={() => void handleToggleCacheRuqyahAudio()}
+              className={`min-h-[40px] py-2 px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                isCachingRuqyahAudio
+                  ? 'bg-rose-500/15 border-rose-500/40 text-rose-700 dark:text-rose-300'
+                  : isRuqyahAudioCached
+                  ? 'bg-emerald-500/15 border-emerald-600/40 text-emerald-800 dark:text-emerald-300'
+                  : 'bg-[#EFE6D1] dark:bg-slate-950 border-[#8A6418]/25 dark:border-slate-800 text-[#1B1A17] dark:text-slate-200 hover:border-[#8A6418]'
+              }`}
+              title={
+                isEnglish
+                  ? 'Save Quranic Ruqyah recitation clips locally for offline listening'
+                  : 'حفظ مقاطع آيات الرقية محلياً للاستماع دون إنترنت'
+              }
+            >
+              {isCachingRuqyahAudio ? (
+                <>
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  <span>
+                    {isEnglish
+                      ? `Stop (${ruqyahCacheProgress?.completed || 0}/${ruqyahCacheProgress?.total || ruqyahAudioRefs.length})`
+                      : `إيقاف (${formatLocalizedDigits(ruqyahCacheProgress?.completed || 0, lang)}/${formatLocalizedDigits(ruqyahCacheProgress?.total || ruqyahAudioRefs.length, lang)})`}
+                  </span>
+                </>
+              ) : isRuqyahAudioCached ? (
+                <>
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>{isEnglish ? 'Offline Ready' : 'جاهز دون إنترنت'}</span>
+                </>
+              ) : (
+                <>
+                  <Download className="w-3.5 h-3.5 text-[#8A6418] dark:text-[#D9B45A] shrink-0" />
+                  <span>{isEnglish ? 'Save Audio Offline' : 'حفظ الصوت دون إنترنت'}</span>
+                </>
+              )}
+            </button>
+          )}
+
           {/* Auto Loop Switch */}
           <button
+            type="button"
             onClick={() => setAutoLoopUntilTarget(!autoLoopUntilTarget)}
-            className={`py-1.5 px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+            aria-pressed={autoLoopUntilTarget}
+            className={`min-h-[40px] py-2 px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
               autoLoopUntilTarget
                 ? 'bg-[#D9B45A]/20 border-[#8A6418] dark:border-[#D9B45A]/50 text-[#8A6418] dark:text-[#D9B45A]'
                 : 'bg-[#EFE6D1] dark:bg-slate-950 border-[#8A6418]/20 dark:border-slate-800 text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-slate-200'
@@ -714,8 +907,10 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
             {[1.0, 1.25].map((speed) => (
               <button
                 key={speed}
+                type="button"
                 onClick={() => setPlaybackSpeed(speed)}
-                className={`py-1 px-2 rounded-lg transition-colors cursor-pointer ${
+                aria-pressed={playbackSpeed === speed}
+                className={`min-h-[40px] min-w-[44px] py-1 px-2.5 rounded-lg transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   playbackSpeed === speed
                     ? 'bg-[#1F3A6E] text-[#F6EFDD] font-bold'
                     : 'text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-slate-200'
@@ -729,8 +924,9 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
           {/* Restore Defaults button if custom items exist */}
           {customItems.length > 0 && (
             <button
+              type="button"
               onClick={handleRestoreDefaults}
-              className="py-1.5 px-3 rounded-xl bg-amber-500/15 border border-[#8A6418]/35 text-[#8A6418] dark:text-amber-300 text-xs font-medium flex items-center gap-1 hover:bg-amber-500/25 transition-colors cursor-pointer"
+              className="min-h-[40px] py-2 px-3 rounded-xl bg-amber-500/15 border border-[#8A6418]/35 text-[#8A6418] dark:text-amber-300 text-xs font-medium flex items-center gap-1 hover:bg-amber-500/25 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               title={isEnglish ? 'Remove custom entries and restore default list' : 'حذف جميع الأوراد المضافة واسترجاع القائمة الافتراضية'}
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -745,8 +941,9 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
           {/* Stop Audio Button if playing */}
           {(isPlayingAudio || isSpeakingDua) && (
             <button
+              type="button"
               onClick={stopAllAudio}
-              className="py-1.5 px-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center gap-1 hover:bg-rose-500/25 transition-colors cursor-pointer"
+              className="min-h-[40px] py-2 px-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center gap-1 hover:bg-rose-500/25 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               <Square className="w-3.5 h-3.5 fill-current" />
               <span>{isEnglish ? 'Stop Audio' : 'إيقاف الصوت'}</span>
@@ -755,45 +952,132 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
         </div>
       </div>
 
-      {/* Tabs Filter Bar */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-2 scrollbar-none select-none">
-        {[
-          { id: 'all', label: isEnglish ? 'All Ruqyah' : 'الرقية الشاملة', count: allItems.length, icon: Sparkles },
-          ...(customItems.length > 0
-            ? [{ id: 'custom', label: isEnglish ? 'My Custom Items' : 'أورادي المضافة', count: customItems.length, icon: Plus }]
-            : []),
-          { id: 'quranic', label: isEnglish ? 'Quranic Healing' : 'آيات الشفاء والحفظ', count: allItems.filter(i => i.category === 'quranic').length, icon: BookOpen },
-          { id: 'prophetic', label: isEnglish ? 'Prophetic Duas' : 'الأدعية النبوية', count: allItems.filter(i => i.category === 'prophetic').length, icon: ShieldCheck },
-          { id: 'sakina', label: isEnglish ? 'Serenity & Calm' : 'سكينة وطرد القلق', count: allItems.filter(i => i.category === 'sakina').length, icon: Heart },
-          { id: 'etiquette', label: isEnglish ? 'Etiquette & Sunnah' : 'آداب وسنن الرقية', count: RUQYAH_ETIQUETTES.length, icon: Compass },
-        ].map((tab) => {
-          const Icon = tab.icon;
-          const isActive = activeTab === tab.id;
-          return (
+      {/* Tabs Filter Bar + Search + Pending Filter */}
+      <div className="space-y-3 pb-1">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {(() => {
+            const tabItems = [
+              { id: 'all' as TabType, label: isEnglish ? 'All Ruqyah' : 'الرقية الشاملة', count: allItems.length, icon: Sparkles },
+              ...(customItems.length > 0
+                ? [{ id: 'custom' as TabType, label: isEnglish ? 'My Custom Items' : 'أورادي المضافة', count: customItems.length, icon: Plus }]
+                : []),
+              { id: 'quranic' as TabType, label: isEnglish ? 'Quranic Healing' : 'آيات الشفاء والحفظ', count: allItems.filter(i => i.category === 'quranic').length, icon: BookOpen },
+              { id: 'prophetic' as TabType, label: isEnglish ? 'Prophetic Duas' : 'الأدعية النبوية', count: allItems.filter(i => i.category === 'prophetic').length, icon: ShieldCheck },
+              { id: 'sakina' as TabType, label: isEnglish ? 'Serenity & Calm' : 'سكينة وطرد القلق', count: allItems.filter(i => i.category === 'sakina').length, icon: Heart },
+              { id: 'etiquette' as TabType, label: isEnglish ? 'Etiquette & Sunnah' : 'آداب وسنن الرقية', count: RUQYAH_ETIQUETTES.length, icon: Compass },
+            ];
+            return (
+              <div
+                role="tablist"
+                aria-label={isEnglish ? 'Ruqyah categories' : 'أقسام الرقية الشرعية'}
+                className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none select-none"
+              >
+                {tabItems.map((tab, idx) => {
+                  const Icon = tab.icon;
+                  const isActive = activeTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      id={`ruqyah-tab-${tab.id}`}
+                      ref={(el) => {
+                        tabButtonRefs.current[tab.id] = el;
+                      }}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      aria-controls={tab.id === 'etiquette' ? 'ruqyah-panel-etiquette' : 'ruqyah-panel-items'}
+                      tabIndex={isActive ? 0 : -1}
+                      onClick={() => setActiveTab(tab.id)}
+                      onKeyDown={(e) => {
+                        const nextIdx = resolveNextTabIndex(idx, e.key, tabItems.length, !isEnglish);
+                        if (nextIdx === null) return;
+                        e.preventDefault();
+                        const nextTab = tabItems[nextIdx];
+                        if (nextTab) {
+                          setActiveTab(nextTab.id);
+                          tabButtonRefs.current[nextTab.id]?.focus();
+                        }
+                      }}
+                      className={`min-h-[42px] flex items-center gap-2 py-2 px-4 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                        isActive
+                          ? 'bg-[#1F3A6E] text-[#F6EFDD] shadow-lg ring-1 ring-[#D9B45A]/60'
+                          : 'bg-[#FBF7EE] dark:bg-slate-900/80 text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 border border-[#8A6418]/20 dark:border-slate-800'
+                      }`}
+                    >
+                      <Icon className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-[#D9B45A]' : ''}`} />
+                      <span>{tab.label}</span>
+                      <span className={`text-[11px] font-semibold ${isActive ? 'text-[#D9B45A]' : 'text-[#8A6418] dark:text-[#D9B45A]'}`}>
+                        ({formatLocalizedDigits(tab.count, lang)})
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })()}
+
+          {activeTab !== 'etiquette' && completedCount > 0 && (
             <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id as TabType)}
-              className={`flex items-center gap-2 py-2 px-4 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
-                isActive
-                  ? 'bg-[#1F3A6E] text-[#F6EFDD] shadow-lg ring-1 ring-[#D9B45A]/60'
-                  : 'bg-[#FBF7EE] dark:bg-slate-900/80 text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 border border-[#8A6418]/20 dark:border-slate-800'
+              type="button"
+              onClick={() => setOnlyPending((prev) => !prev)}
+              aria-pressed={onlyPending}
+              className={`min-h-[42px] py-2 px-3.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                onlyPending
+                  ? 'bg-[#D9B45A]/20 border-[#D9B45A] text-[#8A6418] dark:text-[#D9B45A]'
+                  : 'bg-[#FBF7EE] dark:bg-slate-900 border-[#8A6418]/25 dark:border-slate-800 text-[#5C5549] dark:text-slate-300'
               }`}
             >
-              <Icon className={`w-3.5 h-3.5 ${isActive ? 'text-[#D9B45A]' : ''}`} />
-              <span>{tab.label}</span>
-              <span className={`text-[10px] px-1.5 py-0.5 rounded-lg tabular-nums ${
-                isActive ? 'bg-white/20 text-[#F6EFDD]' : 'bg-[#EFE6D1] dark:bg-slate-800 text-[#5C5549] dark:text-slate-400'
-              }`}>
-                {formatLocalizedDigits(tab.count, lang)}
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {onlyPending
+                  ? isEnglish
+                    ? `Showing Remaining (${formatLocalizedDigits(dailySummary.pendingCount, lang)})`
+                    : `المتبقي فقط (${formatLocalizedDigits(dailySummary.pendingCount, lang)})`
+                  : isEnglish
+                  ? 'Hide Completed'
+                  : 'إخفاء المكتمل'}
               </span>
             </button>
-          );
-        })}
+          )}
+        </div>
+
+        {activeTab !== 'etiquette' && (
+          <div className="relative">
+            <Search className="w-4 h-4 text-[#8A6418] dark:text-[#D9B45A] absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={
+                isEnglish
+                  ? 'Search Ruqyah verses, prophetic duas, sources, or virtues…'
+                  : 'ابحث في آيات الرقية أو الأدعية النبوية أو المصادر والفضائل…'
+              }
+              aria-label={isEnglish ? 'Search Ruqyah entries' : 'البحث في أوراد الرقية الشرعية'}
+              className="w-full min-h-[42px] ps-10 pe-11 py-2 rounded-2xl bg-[#FBF7EE] dark:bg-slate-900/90 border border-[#8A6418]/25 dark:border-slate-800 text-xs sm:text-sm text-[#1B1A17] dark:text-[#F6EFDD] placeholder-[#5C5549]/70 dark:placeholder-slate-500 focus:border-[#D9B45A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label={isEnglish ? 'Clear Ruqyah search' : 'مسح البحث'}
+                className="absolute end-1.5 top-1/2 -translate-y-1/2 min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* VIEW 1: ETIQUETTE & SUNNAH GUIDE */}
       {activeTab === 'etiquette' ? (
-        <div className="space-y-4">
+        <div
+          id="ruqyah-panel-etiquette"
+          role="tabpanel"
+          aria-labelledby="ruqyah-tab-etiquette"
+          className="space-y-4"
+        >
           <div className="p-4 rounded-2xl bg-[#FBF7EE] dark:bg-slate-900 border border-[#8A6418]/25 dark:border-slate-800">
             <h3 className="font-bold text-[#1B1A17] dark:text-white text-sm mb-1 flex items-center gap-2">
               <Compass className="w-4 h-4 text-[#8A6418] dark:text-[#D9B45A]" />
@@ -840,8 +1124,33 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
         </div>
       ) : (
         /* VIEW 2: RUQYAH ITEMS LIST */
-        <div className="space-y-4">
-          {filteredItems.map((item, index) => {
+        <div
+          id="ruqyah-panel-items"
+          role="tabpanel"
+          aria-labelledby={`ruqyah-tab-${activeTab}`}
+          className="space-y-4"
+        >
+          {filteredItems.length === 0 ? (
+            <div className="p-10 rounded-3xl bg-[#FBF7EE] dark:bg-slate-900/90 border border-[#8A6418]/25 dark:border-slate-800 text-center space-y-3">
+              <p className="text-sm font-bold text-[#1B1A17] dark:text-[#F6EFDD]">
+                {isEnglish
+                  ? 'No Ruqyah entries match your current filter or search.'
+                  : 'لا توجد أوراد مطابقة للبحث أو التصنيف المحدد.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setOnlyPending(false);
+                  setActiveTab('all');
+                }}
+                className="min-h-[42px] px-5 py-2 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-xs font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+              >
+                {isEnglish ? 'Reset Filters' : 'إظهار جميع الأوراد'}
+              </button>
+            </div>
+          ) : (
+            filteredItems.map((item, index) => {
             const count = counters[item.id] || 0;
             const isCompleted = count >= item.repeatTarget;
             const isThisItemPlayingQuran = playingItemId === item.id && isPlayingAudio;
@@ -876,38 +1185,42 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
                       <h3 className="font-bold text-[#1B1A17] dark:text-white text-sm sm:text-base font-kufi flex items-center gap-2 flex-wrap">
                         <span>{displayTitle}</span>
                         {item.isCustom && (
-                          <span className="text-[10px] px-2 py-0.5 rounded-lg bg-[#1F3A6E]/10 dark:bg-[#1F3A6E]/40 text-[#1F3A6E] dark:text-[#648CD4] border border-[#1F3A6E]/25 font-sans">
-                            {isEnglish ? 'Custom Entry' : 'ورد مضاف يدوياً'}
+                          <span className="text-[11px] font-semibold text-[#1F3A6E] dark:text-[#648CD4] font-sans">
+                            · {isEnglish ? 'Custom Entry' : 'ورد مضاف'}
                           </span>
                         )}
                         {isThisItemActive && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#D9B45A]/20 text-[#8A6418] dark:text-[#D9B45A] text-[10px] font-sans border border-[#8A6418]/35">
-                            <Volume2 className="w-3 h-3 shrink-0" />
+                          <span className="inline-flex items-center gap-1 text-[#8A6418] dark:text-[#D9B45A] text-[11px] font-sans font-bold">
+                            <Volume2 className="w-3.5 h-3.5 shrink-0" />
                             <span>{isEnglish ? 'Playing' : 'جارٍ الاستماع'}</span>
                           </span>
                         )}
                       </h3>
-                      <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
-                        <span className="text-[11px] text-[#8A6418] dark:text-[#D9B45A] font-medium">
+                      <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[11px]">
+                        <span className="text-[#8A6418] dark:text-[#D9B45A] font-medium">
                           {displaySource}
                         </span>
                         {displayGrade && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-[#EFE6D1] dark:bg-slate-800 text-[#5C5549] dark:text-slate-300 border border-[#8A6418]/20 dark:border-slate-700 font-semibold font-sans">
-                            {displayGrade}
-                          </span>
+                          <>
+                            <span aria-hidden="true" className="text-[#5C5549]/60 dark:text-slate-600">·</span>
+                            <span className="text-[#5C5549] dark:text-slate-400 font-semibold font-sans">
+                              {displayGrade}
+                            </span>
+                          </>
                         )}
                       </div>
                     </div>
                   </div>
 
                   {/* Actions: Audio, Navigate, Copy, Delete */}
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     
                     {/* Quran Audio Button */}
                     {item.category === 'quranic' && (
                       <button
+                        type="button"
                         onClick={() => handleToggleQuranAudio(item)}
-                        className={`py-1 px-2.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
+                        className={`min-h-[40px] py-1.5 px-3 rounded-xl border text-xs font-medium flex items-center gap-1.5 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                           isThisItemPlayingQuran
                             ? 'bg-[#D9B45A] text-[#1B1A17] border-[#8A6418] font-bold shadow-md'
                             : 'bg-[#EFE6D1] dark:bg-slate-950 border-[#8A6418]/25 dark:border-slate-800 hover:border-[#8A6418] dark:hover:border-[#D9B45A]/50 text-[#1B1A17] dark:text-slate-200 hover:text-[#8A6418] dark:hover:text-[#D9B45A]'
@@ -941,8 +1254,9 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
                     {/* Prophetic Speech Audio Button */}
                     {(item.category === 'prophetic' || item.category === 'sakina') && (
                       <button
+                        type="button"
                         onClick={() => handleTogglePropheticAudio(item)}
-                        className={`py-1 px-2.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
+                        className={`min-h-[40px] py-1.5 px-3 rounded-xl border text-xs font-medium flex items-center gap-1.5 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                           isThisItemSpeakingDua
                             ? 'bg-[#D9B45A] text-[#1B1A17] border-[#8A6418] font-bold shadow-md'
                             : 'bg-[#EFE6D1] dark:bg-slate-950 border-[#8A6418]/25 dark:border-slate-800 hover:border-[#8A6418] text-[#1B1A17] dark:text-slate-200'
@@ -974,8 +1288,10 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
                     {/* Open in Mushaf button */}
                     {item.surahNumber && onNavigateToAyah && (
                       <button
+                        type="button"
                         onClick={() => onNavigateToAyah(item.surahNumber!, item.ayahNumber || 1)}
-                        className="py-1 px-2.5 rounded-lg bg-[#EFE6D1] dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 hover:border-[#8A6418] dark:hover:border-slate-700 text-[#1B1A17] dark:text-slate-300 hover:text-[#1F3A6E] dark:hover:text-white text-xs font-medium flex items-center gap-1 transition-colors cursor-pointer"
+                        aria-label={isEnglish ? 'Open in Mushaf reader' : 'فتح السورة في المصحف الشريف'}
+                        className="min-w-[40px] min-h-[40px] py-1.5 px-3 rounded-xl bg-[#EFE6D1] dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 hover:border-[#8A6418] dark:hover:border-slate-700 text-[#1B1A17] dark:text-slate-300 hover:text-[#1F3A6E] dark:hover:text-white text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                         title={isEnglish ? 'Open in Mushaf reader' : 'فتح السورة وقراءة الآية في المصحف الشريف'}
                       >
                         <BookOpen className="w-3.5 h-3.5 text-[#8A6418] dark:text-[#D9B45A]" />
@@ -985,25 +1301,29 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
 
                     {/* Copy Button */}
                     <button
+                      type="button"
                       onClick={() => handleCopy(item)}
-                      className="p-1.5 rounded-lg bg-[#EFE6D1] dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 hover:border-[#8A6418] dark:hover:border-slate-700 text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white transition-colors cursor-pointer"
+                      aria-label={isEnglish ? 'Copy text & virtue' : 'نسخ الآية وفضلها'}
+                      className="min-w-[40px] min-h-[40px] p-2 rounded-xl bg-[#EFE6D1] dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 hover:border-[#8A6418] dark:hover:border-slate-700 text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       title={isEnglish ? 'Copy text & virtue' : 'نسخ الآية وفضلها'}
                     >
                       {copiedId === item.id ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                       ) : (
-                        <Copy className="w-3.5 h-3.5" />
+                        <Copy className="w-4 h-4" />
                       )}
                     </button>
 
                     {/* Delete Custom Item Button */}
                     {item.isCustom && (
                       <button
+                        type="button"
                         onClick={(e) => handleDeleteCustomItem(item.id, e)}
-                        className="p-1.5 rounded-lg bg-[#EFE6D1] dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 hover:border-rose-500/50 text-[#5C5549] dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
+                        aria-label={isEnglish ? 'Delete custom entry' : 'حذف هذا الورد المضاف يدوياً'}
+                        className="min-w-[40px] min-h-[40px] p-2 rounded-xl bg-[#EFE6D1] dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 hover:border-rose-500/50 text-[#5C5549] dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                         title={isEnglish ? 'Delete custom entry' : 'حذف هذا الورد المضاف يدوياً'}
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-4 h-4" />
                       </button>
                     )}
                   </div>
@@ -1020,11 +1340,7 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
                 {isThisItemPlayingQuran && (
                   <div className="my-3 p-3 rounded-2xl bg-[#EFE6D1] dark:bg-[#142038]/80 border border-[#8A6418]/35 dark:border-[#D9B45A]/40 flex flex-wrap items-center justify-between gap-3 text-xs animate-in fade-in">
                     <div className="flex items-center gap-2">
-                      <div className="flex items-center gap-1 text-[#8A6418] dark:text-[#D9B45A]">
-                        <span className="w-1 h-3 bg-[#8A6418] dark:bg-[#D9B45A] animate-pulse rounded-full" />
-                        <span className="w-1 h-4 bg-[#1F3A6E] dark:bg-[#648CD4] animate-pulse delay-75 rounded-full" />
-                        <span className="w-1 h-2 bg-[#8A6418] dark:bg-[#D9B45A] animate-pulse delay-150 rounded-full" />
-                      </div>
+                      <Volume2 className="w-4 h-4 text-[#8A6418] dark:text-[#D9B45A] shrink-0" />
                       <span className="text-[#1B1A17] dark:text-white font-bold">
                         {isEnglish
                           ? `Reciter: ${getReciterDisplayName(selectedReciter, lang)}`
@@ -1044,8 +1360,9 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
                     <div className="flex items-center gap-2">
                       {item.audioSequence && item.audioSequence.length > 1 && playingAyahIndex + 1 < item.audioSequence.length && (
                         <button
+                          type="button"
                           onClick={() => playAyah(item.id, item.audioSequence!, playingAyahIndex + 1)}
-                          className="py-1 px-2 rounded-lg bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer"
+                          className="min-h-[40px] py-1.5 px-3 rounded-lg bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                         >
                           <span>{isEnglish ? 'Next Ayah' : 'الآية التالية'}</span>
                           <SkipForward className="w-3 h-3" />
@@ -1053,8 +1370,9 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
                       )}
 
                       <button
+                        type="button"
                         onClick={stopAllAudio}
-                        className="py-1 px-2 rounded-lg bg-white/70 dark:bg-slate-900 text-[#5C5549] dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 text-[11px] font-medium cursor-pointer"
+                        className="min-h-[40px] py-1.5 px-3 rounded-lg bg-white/70 dark:bg-slate-900 text-[#5C5549] dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 text-[11px] font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
                         {isEnglish ? 'Stop' : 'إيقاف'}
                       </button>
@@ -1102,18 +1420,21 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
                   <div className="flex items-center gap-2">
                     {count > 0 && (
                       <button
+                        type="button"
                         onClick={(e) => handleReset(item.id, e)}
-                        className="p-2 rounded-xl text-[#5C5549] dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                        aria-label={isEnglish ? 'Reset counter' : 'إعادة تصفير العداد'}
+                        className="min-w-[40px] min-h-[40px] p-2 rounded-xl text-[#5C5549] dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-[#EFE6D1] dark:hover:bg-slate-800 flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                         title={isEnglish ? 'Reset counter' : 'إعادة تصفير العداد'}
                       >
-                        <RotateCcw className="w-3.5 h-3.5" />
+                        <RotateCcw className="w-4 h-4" />
                       </button>
                     )}
 
                     <button
+                      type="button"
                       onClick={() => handleIncrement(item)}
                       disabled={isCompleted}
-                      className={`py-2 px-5 rounded-2xl font-bold text-xs sm:text-sm flex items-center gap-2.5 transition-all shadow-md cursor-pointer tabular-nums ${
+                      className={`min-h-[44px] py-2 px-5 rounded-2xl font-bold text-xs sm:text-sm flex items-center gap-2.5 transition-all shadow-md cursor-pointer tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                         isCompleted
                           ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-600/40 cursor-default'
                           : 'bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] active:scale-95'
@@ -1144,7 +1465,8 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
 
               </div>
             );
-          })}
+          })
+          )}
         </div>
       )}
 
@@ -1158,7 +1480,10 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
           aria-labelledby="add-ruqyah-title"
           className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto animate-in fade-in"
         >
-          <div className="bg-[#FBF7EE] dark:bg-slate-900 border border-[#8A6418]/30 dark:border-slate-800 rounded-3xl max-w-xl w-full p-6 shadow-2xl relative space-y-4 my-8">
+          <div
+            ref={addModalRef}
+            className="bg-[#FBF7EE] dark:bg-slate-900 border border-[#8A6418]/30 dark:border-slate-800 rounded-3xl max-w-xl w-full p-6 shadow-2xl relative space-y-4 my-8"
+          >
             
             {/* Modal Header */}
             <div className="flex items-center justify-between pb-3 border-b border-[#8A6418]/15 dark:border-slate-800">
@@ -1179,9 +1504,10 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
               </div>
 
               <button
+                type="button"
                 onClick={() => setIsAddModalOpen(false)}
                 aria-label={isEnglish ? 'Close modal' : 'إغلاق'}
-                className="p-1.5 rounded-xl text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                className="min-w-[40px] min-h-[40px] p-2 rounded-xl text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1213,13 +1539,14 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
                       <button
                         type="button"
                         key={cat.id}
+                        aria-pressed={isSelected}
                         onClick={() => {
                           setNewItemCategory(cat.id as 'quranic' | 'prophetic' | 'sakina');
                           if (cat.id !== 'quranic' && newItemSource.includes('سورة')) {
                             setNewItemSource('');
                           }
                         }}
-                        className={`py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 border transition-all cursor-pointer ${
+                        className={`min-h-[40px] py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 border transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                           isSelected
                             ? 'bg-[#1F3A6E] text-[#F6EFDD] border-[#D9B45A] shadow-md'
                             : 'bg-[#EFE6D1] dark:bg-slate-950 border-[#8A6418]/20 dark:border-slate-800 text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-slate-200'
@@ -1244,7 +1571,7 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
                   placeholder={isEnglish ? 'e.g., Verses of Healing or Protection Dua' : 'مثال: آيات إحياء العظام والشفاء، أو دعاء الحفظ'}
                   value={newItemTitle}
                   onChange={(e) => setNewItemTitle(e.target.value)}
-                  className="w-full bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 rounded-xl px-3.5 py-2 text-xs text-[#1B1A17] dark:text-white placeholder-[#5C5549]/60 dark:placeholder-slate-600 focus:outline-none focus:border-[#8A6418] dark:focus:border-[#D9B45A]"
+                  className="w-full min-h-[40px] bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 rounded-xl px-3.5 py-2 text-xs text-[#1B1A17] dark:text-white placeholder-[#5C5549]/60 dark:placeholder-slate-600 focus:border-[#8A6418] dark:focus:border-[#D9B45A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 />
               </div>
 
@@ -1269,7 +1596,7 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
                       <select
                         value={selectedSurahNumber}
                         onChange={(e) => handleSurahChange(Number(e.target.value))}
-                        className="w-full bg-white dark:bg-slate-900 border border-[#8A6418]/25 dark:border-slate-700 rounded-xl px-2.5 py-2 text-xs text-[#1B1A17] dark:text-white focus:outline-none focus:border-[#8A6418] dark:focus:border-[#D9B45A]"
+                        className="w-full min-h-[40px] bg-white dark:bg-slate-900 border border-[#8A6418]/25 dark:border-slate-700 rounded-xl px-2.5 py-2 text-xs text-[#1B1A17] dark:text-white focus:border-[#8A6418] dark:focus:border-[#D9B45A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
                         {SURAHS_LIST.map((s) => (
                           <option key={s.number} value={s.number} className="bg-white text-[#1B1A17] dark:bg-slate-900 dark:text-[#F6EFDD]">
@@ -1290,7 +1617,7 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
                         max={currentSelectedSurah?.numberOfAyahs || 1}
                         value={fromAyah}
                         onChange={(e) => handleAyahRangeChange(Number(e.target.value), toAyah)}
-                        className="w-full bg-white dark:bg-slate-900 border border-[#8A6418]/25 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-[#1B1A17] dark:text-white text-center focus:outline-none focus:border-[#8A6418] dark:focus:border-[#D9B45A]"
+                        className="w-full min-h-[40px] bg-white dark:bg-slate-900 border border-[#8A6418]/25 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-[#1B1A17] dark:text-white text-center focus:border-[#8A6418] dark:focus:border-[#D9B45A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       />
                     </div>
 
@@ -1305,7 +1632,7 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
                         max={currentSelectedSurah?.numberOfAyahs || 1}
                         value={toAyah}
                         onChange={(e) => handleAyahRangeChange(fromAyah, Number(e.target.value))}
-                        className="w-full bg-white dark:bg-slate-900 border border-[#8A6418]/25 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-[#1B1A17] dark:text-white text-center focus:outline-none focus:border-[#8A6418] dark:focus:border-[#D9B45A]"
+                        className="w-full min-h-[40px] bg-white dark:bg-slate-900 border border-[#8A6418]/25 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-[#1B1A17] dark:text-white text-center focus:border-[#8A6418] dark:focus:border-[#D9B45A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       />
                     </div>
                   </div>
@@ -1328,7 +1655,7 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
                     placeholder={isEnglish ? 'e.g., Sahih Muslim' : 'مثال: صحيح مسلم عن عثمان بن أبي العاص'}
                     value={newItemSource}
                     onChange={(e) => setNewItemSource(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 rounded-xl px-3.5 py-2 text-xs text-[#1B1A17] dark:text-white placeholder-[#5C5549]/60 dark:placeholder-slate-600 focus:outline-none focus:border-[#8A6418] dark:focus:border-[#D9B45A]"
+                    className="w-full min-h-[40px] bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 rounded-xl px-3.5 py-2 text-xs text-[#1B1A17] dark:text-white placeholder-[#5C5549]/60 dark:placeholder-slate-600 focus:border-[#8A6418] dark:focus:border-[#D9B45A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   />
                 </div>
               )}
@@ -1347,7 +1674,7 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
                   placeholder={isEnglish ? 'Enter or paste the Arabic Quranic/Dua text…' : 'اكتب أو الصق نص الآيات المباركة بالرسم العثماني أو المشكول...'}
                   value={newItemArabicText}
                   onChange={(e) => setNewItemArabicText(e.target.value)}
-                  className="w-full bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 rounded-xl p-3 text-sm font-quran text-[#1B1A17] dark:text-[#F6EFDD] placeholder-[#5C5549]/60 dark:placeholder-slate-600 focus:outline-none focus:border-[#8A6418] dark:focus:border-[#D9B45A] leading-relaxed text-right"
+                  className="w-full bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 rounded-xl p-3 text-sm font-quran text-[#1B1A17] dark:text-[#F6EFDD] placeholder-[#5C5549]/60 dark:placeholder-slate-600 focus:border-[#8A6418] dark:focus:border-[#D9B45A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] leading-relaxed text-right"
                 />
               </div>
 
@@ -1368,8 +1695,9 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
                     <button
                       type="button"
                       key={num}
+                      aria-pressed={newItemRepeatTarget === num}
                       onClick={() => setNewItemRepeatTarget(num)}
-                      className={`flex-1 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer tabular-nums ${
+                      className={`flex-1 min-h-[40px] py-2 rounded-xl text-xs font-bold transition-all cursor-pointer tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                         newItemRepeatTarget === num
                           ? 'bg-[#1F3A6E] text-[#F6EFDD] font-mono'
                           : 'bg-[#EFE6D1] dark:bg-slate-950 border border-[#8A6418]/20 dark:border-slate-800 text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white'
@@ -1393,7 +1721,7 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
                   placeholder={isEnglish ? 'e.g., Recited morning & evening for protection' : 'مثال: من قرأها صباحاً ومساءً كفاه الله كل سوء'}
                   value={newItemVirtue}
                   onChange={(e) => setNewItemVirtue(e.target.value)}
-                  className="w-full bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 rounded-xl px-3.5 py-2 text-xs text-[#1B1A17] dark:text-white placeholder-[#5C5549]/60 dark:placeholder-slate-600 focus:outline-none focus:border-[#8A6418] dark:focus:border-[#D9B45A]"
+                  className="w-full min-h-[40px] bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 rounded-xl px-3.5 py-2 text-xs text-[#1B1A17] dark:text-white placeholder-[#5C5549]/60 dark:placeholder-slate-600 focus:border-[#8A6418] dark:focus:border-[#D9B45A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 />
               </div>
 
@@ -1407,7 +1735,7 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
                   placeholder={isEnglish ? 'e.g., Blow gently into palms and wipe gently' : 'مثال: ينفث في يديه ويمسح بهما موضع الألم'}
                   value={newItemInstruction}
                   onChange={(e) => setNewItemInstruction(e.target.value)}
-                  className="w-full bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 rounded-xl px-3.5 py-2 text-xs text-[#1B1A17] dark:text-white placeholder-[#5C5549]/60 dark:placeholder-slate-600 focus:outline-none focus:border-[#8A6418] dark:focus:border-[#D9B45A]"
+                  className="w-full min-h-[40px] bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 rounded-xl px-3.5 py-2 text-xs text-[#1B1A17] dark:text-white placeholder-[#5C5549]/60 dark:placeholder-slate-600 focus:border-[#8A6418] dark:focus:border-[#D9B45A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 />
               </div>
 
@@ -1416,13 +1744,13 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
                 <button
                   type="button"
                   onClick={() => setIsAddModalOpen(false)}
-                  className="py-2 px-4 rounded-xl text-xs font-bold text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                  className="min-h-[42px] py-2 px-4 rounded-xl text-xs font-bold text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   {isEnglish ? 'Cancel' : 'إلغاء'}
                 </button>
                 <button
                   type="submit"
-                  className="py-2 px-5 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-xs font-bold flex items-center gap-1.5 shadow-lg transition-all cursor-pointer"
+                  className="min-h-[42px] py-2 px-5 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-xs font-bold flex items-center gap-1.5 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <Check className="w-4 h-4 text-[#D9B45A]" />
                   <span>{isEnglish ? 'Save to Ruqyah List' : 'حفظ الورد وإضافته للرقية'}</span>
@@ -1443,7 +1771,10 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
           aria-label={isEnglish ? 'Confirm restoring default Ruqyah entries' : 'تأكيد استعادة الأوراد الافتراضية'}
           className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in"
         >
-          <div className="bg-[#FBF7EE] dark:bg-slate-900 border border-[#8A6418]/40 dark:border-amber-500/40 rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4">
+          <div
+            ref={restoreModalRef}
+            className="bg-[#FBF7EE] dark:bg-slate-900 border border-[#8A6418]/40 dark:border-amber-500/40 rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4"
+          >
             <div className="flex items-center justify-between pb-3 border-b border-[#8A6418]/15 dark:border-slate-800">
               <div className="flex items-center gap-2 text-[#8A6418] dark:text-amber-400 font-bold">
                 <RotateCcw className="w-4 h-4" />
@@ -1452,8 +1783,10 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
                 </h3>
               </div>
               <button
+                type="button"
+                aria-label={isEnglish ? 'Close modal' : 'إغلاق'}
                 onClick={() => setIsRestoreConfirmOpen(false)}
-                className="p-1 rounded-lg text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800"
+                className="min-w-[40px] min-h-[40px] p-2 rounded-xl text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1465,14 +1798,16 @@ export const RuqyahSection: React.FC<RuqyahSectionProps> = ({
             </p>
             <div className="flex items-center justify-end gap-2 pt-2">
               <button
+                type="button"
                 onClick={() => setIsRestoreConfirmOpen(false)}
-                className="py-2 px-4 rounded-xl text-xs text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white cursor-pointer"
+                className="min-h-[40px] py-2 px-4 rounded-xl text-xs text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {isEnglish ? 'Cancel' : 'إلغاء'}
               </button>
               <button
+                type="button"
                 onClick={confirmRestoreDefaults}
-                className="py-2 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
+                className="min-h-[40px] py-2 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {isEnglish ? 'Yes, Restore Defaults' : 'نعم، استعادة الأصل'}
               </button>

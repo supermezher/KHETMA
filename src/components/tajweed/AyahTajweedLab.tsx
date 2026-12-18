@@ -3,6 +3,7 @@ import { SURAHS_LIST, getSurahDisplayName } from '../../data/quranMetadata';
 import { Ayah, getSurahData, sanitizeAyahText } from '../../data/quranService';
 import { RECITERS_LIST, Reciter, getAyahAudioUrl, getReciterDisplayName } from '../../data/reciters';
 import { formatLocalizedDigits, useLanguage } from '../../utils/i18n';
+import { handleTabListKeyNavigation } from '../../utils/phase9Helpers';
 import {
   TajweedRuleType,
   TajweedToken,
@@ -109,6 +110,7 @@ export const AyahTajweedLab: React.FC<AyahTajweedLabProps> = ({
 
   const [isolationFilter, setIsolationFilter] = useState<IsolationFilterId>('all');
   const [selectedWordIndex, setSelectedWordIndex] = useState<number | null>(null);
+  const filterTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   // Audio preview state
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -304,7 +306,7 @@ export const AyahTajweedLab: React.FC<AyahTajweedLabProps> = ({
                 setAyahNumber(1);
                 setSelectedWordIndex(null);
               }}
-              className="py-2 px-3 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/35 dark:border-slate-700 text-xs font-bold text-[#1B1A17] dark:text-white focus:outline-none focus:border-[#D9B45A] cursor-pointer"
+              className="min-h-[40px] py-2 px-3 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/35 dark:border-slate-700 text-xs font-bold text-[#1B1A17] dark:text-white focus:outline-none focus:border-[#D9B45A] focus-visible:ring-2 focus-visible:ring-[#D9B45A] cursor-pointer"
             >
               {SURAHS_LIST.map((s) => (
                 <option key={s.number} value={s.number} className="bg-white text-[#1B1A17] dark:bg-slate-900 dark:text-white">
@@ -321,8 +323,9 @@ export const AyahTajweedLab: React.FC<AyahTajweedLabProps> = ({
                   setSelectedWordIndex(null);
                 }}
                 disabled={ayahNumber <= 1}
-                className="p-2 text-[#6B6251] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                aria-label={isEnglish ? 'Previous Ayah' : 'الآية السابقة'}
                 title={isEnglish ? 'Previous Ayah' : 'الآية السابقة'}
+                className="min-w-[40px] min-h-[40px] rounded-s-xl flex items-center justify-center text-[#6B6251] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {isEnglish ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
               </button>
@@ -334,7 +337,7 @@ export const AyahTajweedLab: React.FC<AyahTajweedLabProps> = ({
                   setAyahNumber(Number(e.target.value));
                   setSelectedWordIndex(null);
                 }}
-                className="py-2 px-2 bg-transparent text-xs font-bold text-[#1F3A6E] dark:text-[#D9B45A] tabular-nums focus:outline-none cursor-pointer"
+                className="min-h-[40px] py-2 px-2 bg-transparent text-xs font-bold text-[#1F3A6E] dark:text-[#D9B45A] tabular-nums focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] cursor-pointer"
               >
                 {Array.from({ length: surahMeta.numberOfAyahs }, (_, i) => i + 1).map((n) => (
                   <option key={n} value={n} className="bg-white text-[#1B1A17] dark:bg-slate-900 dark:text-white">
@@ -350,8 +353,9 @@ export const AyahTajweedLab: React.FC<AyahTajweedLabProps> = ({
                   setSelectedWordIndex(null);
                 }}
                 disabled={ayahNumber >= surahMeta.numberOfAyahs}
-                className="p-2 text-[#6B6251] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                aria-label={isEnglish ? 'Next Ayah' : 'الآية التالية'}
                 title={isEnglish ? 'Next Ayah' : 'الآية التالية'}
+                className="min-w-[40px] min-h-[40px] rounded-e-xl flex items-center justify-center text-[#6B6251] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {isEnglish ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
               </button>
@@ -374,8 +378,9 @@ export const AyahTajweedLab: React.FC<AyahTajweedLabProps> = ({
               <button
                 key={`${preset.surah}-${preset.ayah}`}
                 type="button"
+                aria-pressed={isActive}
                 onClick={() => handlePickPreset(preset.surah, preset.ayah)}
-                className={`py-1 px-3 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+                className={`min-h-[40px] py-1.5 px-3 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   isActive
                     ? 'bg-[#1F3A6E] border-[#648CD4]/50 text-[#F6EFDD]'
                     : 'bg-white dark:bg-slate-950 border-[#D9B45A]/25 dark:border-slate-800 text-[#4B4539] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white hover:border-[#D9B45A]/50 dark:hover:border-slate-700'
@@ -397,15 +402,41 @@ export const AyahTajweedLab: React.FC<AyahTajweedLabProps> = ({
             <span>{isEnglish ? 'Isolate & Highlight Rule:' : 'عزل وتمييز الحكم داخل الآية:'}</span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            {ISOLATION_FILTERS.map((f) => {
+          <div
+            role="tablist"
+            aria-label={isEnglish ? 'Tajweed Rule Isolation Filters' : 'مرشحات عزل أحكام التجويد'}
+            className="flex flex-wrap items-center gap-1.5"
+          >
+            {ISOLATION_FILTERS.map((f, fIdx) => {
               const isActive = isolationFilter === f.id;
               return (
                 <button
                   key={f.id}
+                  id={`tajweed-lab-filter-tab-${f.id}`}
+                  ref={(el) => {
+                    filterTabRefs.current[f.id] = el;
+                  }}
                   type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  aria-controls="tajweed-lab-canvas-panel"
+                  tabIndex={isActive ? 0 : -1}
                   onClick={() => setIsolationFilter(f.id)}
-                  className={`py-1.5 px-3 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
+                  onKeyDown={(e) => {
+                    if (
+                      handleTabListKeyNavigation(
+                        fIdx,
+                        e.key,
+                        ISOLATION_FILTERS.map((item) => item.id),
+                        !isEnglish,
+                        (next) => setIsolationFilter(next as IsolationFilterId),
+                        filterTabRefs.current
+                      )
+                    ) {
+                      e.preventDefault();
+                    }
+                  }}
+                  className={`min-h-[40px] py-1.5 px-3 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                     isActive
                       ? 'bg-[#1F3A6E] border-[#D9B45A] text-[#F6EFDD] shadow-sm'
                       : 'bg-white dark:bg-slate-950 border-[#D9B45A]/25 dark:border-slate-800 text-[#4B4539] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white'
@@ -423,6 +454,11 @@ export const AyahTajweedLab: React.FC<AyahTajweedLabProps> = ({
         </div>
 
         {/* Ayah Surface */}
+        <div
+          id="tajweed-lab-canvas-panel"
+          role="tabpanel"
+          aria-labelledby={`tajweed-lab-filter-tab-${isolationFilter}`}
+        >
         {isLoading ? (
           <div className="py-12 text-center space-y-2">
             <div className="w-8 h-8 rounded-full border-2 border-[#D9B45A] border-t-transparent animate-spin mx-auto" />
@@ -436,7 +472,7 @@ export const AyahTajweedLab: React.FC<AyahTajweedLabProps> = ({
             <button
               type="button"
               onClick={() => setReloadNonce((n) => n + 1)}
-              className="py-2 px-4 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[40px] py-2 px-4 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               <span>{isEnglish ? 'Retry' : 'إعادة المحاولة'}</span>
@@ -461,6 +497,7 @@ export const AyahTajweedLab: React.FC<AyahTajweedLabProps> = ({
                     <React.Fragment key={wIdx}>
                       <button
                         type="button"
+                        aria-pressed={isWordSelected}
                         onClick={() =>
                           setSelectedWordIndex((prev) => (prev === wIdx ? null : wIdx))
                         }
@@ -538,7 +575,7 @@ export const AyahTajweedLab: React.FC<AyahTajweedLabProps> = ({
                   <button
                     type="button"
                     onClick={() => setSelectedWordIndex(null)}
-                    className="text-xs text-[#6B6251] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white cursor-pointer"
+                    className="min-h-[40px] px-3 rounded-lg text-xs text-[#6B6251] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     {isEnglish ? 'Close' : 'إغلاق'}
                   </button>
@@ -595,8 +632,9 @@ export const AyahTajweedLab: React.FC<AyahTajweedLabProps> = ({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  aria-pressed={isPlayingAudio}
                   onClick={handleToggleAudio}
-                  className={`py-2 px-4 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`min-h-[40px] py-2 px-4 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                     isPlayingAudio
                       ? 'bg-[#D9B45A] text-[#1B1A17]'
                       : 'bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD]'
@@ -621,8 +659,9 @@ export const AyahTajweedLab: React.FC<AyahTajweedLabProps> = ({
 
                 <button
                   type="button"
+                  aria-pressed={playbackRate === 0.75}
                   onClick={() => setPlaybackRate((r) => (r === 1 ? 0.75 : 1))}
-                  className={`py-2 px-3 rounded-xl border text-xs font-bold tabular-nums transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`min-h-[40px] py-2 px-3 rounded-xl border text-xs font-bold tabular-nums transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                     playbackRate === 0.75
                       ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-400 text-sky-900 dark:text-sky-200'
                       : 'bg-white dark:bg-slate-950 border-[#D9B45A]/30 dark:border-slate-700 text-[#4B4539] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
@@ -639,7 +678,7 @@ export const AyahTajweedLab: React.FC<AyahTajweedLabProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigateToAyah(surahNumber, ayahNumber)}
-                  className="py-2 px-3.5 rounded-xl bg-white dark:bg-slate-950 hover:bg-[#F3E9D2]/60 dark:hover:bg-slate-800 border border-[#D9B45A]/35 dark:border-slate-700 text-xs font-semibold text-[#1B1A17] dark:text-slate-200 flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                  className="min-h-[40px] py-2 px-3.5 rounded-xl bg-white dark:bg-slate-950 hover:bg-[#F3E9D2]/60 dark:hover:bg-slate-800 border border-[#D9B45A]/35 dark:border-slate-700 text-xs font-semibold text-[#1B1A17] dark:text-slate-200 flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <BookOpen className="w-3.5 h-3.5 text-[#8A6418] dark:text-[#D9B45A]" />
                   <span>{isEnglish ? 'Open in Mushaf' : 'فتح في المصحف'}</span>
@@ -668,7 +707,7 @@ export const AyahTajweedLab: React.FC<AyahTajweedLabProps> = ({
                       key={rule}
                       type="button"
                       onClick={() => setIsolationFilter(meta.filterId)}
-                      className="py-1.5 px-3 rounded-lg bg-white dark:bg-slate-950 hover:bg-[#F3E9D2]/60 dark:hover:bg-slate-800 border border-[#D9B45A]/25 dark:border-slate-800 text-xs flex items-center gap-2 transition-colors cursor-pointer tabular-nums whitespace-nowrap"
+                      className="min-h-[40px] py-1.5 px-3 rounded-lg bg-white dark:bg-slate-950 hover:bg-[#F3E9D2]/60 dark:hover:bg-slate-800 border border-[#D9B45A]/25 dark:border-slate-800 text-xs flex items-center gap-2 transition-colors cursor-pointer tabular-nums whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       <span
                         className="w-2.5 h-2.5 rounded-full shrink-0"
@@ -693,6 +732,7 @@ export const AyahTajweedLab: React.FC<AyahTajweedLabProps> = ({
             </div>
           </div>
         )}
+        </div>
       </div>
     </div>
   );

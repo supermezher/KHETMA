@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   Star,
   Sprout,
@@ -37,6 +37,7 @@ import {
   Cloud,
   CloudUpload,
   LogIn,
+  Download,
 } from 'lucide-react';
 import { SURAHS_LIST, getSurahDisplayName, getSurahFullTitle } from '../data/quranMetadata';
 import {
@@ -47,7 +48,14 @@ import {
   WordSegment,
 } from '../data/quranService';
 import { RECITERS_LIST, getAyahAudioUrl, getReciterDisplayName } from '../data/reciters';
-import { getCachedAudioBlobUrl } from '../utils/audioOfflineCache';
+import {
+  areAyahRefsCached,
+  cacheAyahRefsBatch,
+  getCachedAudioBlobUrl,
+} from '../utils/audioOfflineCache';
+import { buildKidsWirdAyahRefs, resolveNextTabIndex } from '../utils/phase8Helpers';
+import { handleTabListKeyNavigation } from '../utils/phase9Helpers';
+import { KIDS_INBOX_TABS } from '../utils/phase11Helpers';
 import { getSpokenWordRawIndices } from '../utils/tajweedParser';
 import { evaluateRecitationAgainstAyah } from '../utils/recitationMatcher';
 import {
@@ -58,6 +66,7 @@ import {
 import { toArabicIndic } from './khatma/KhatmaRing';
 import { AudioLevelMeter } from './AudioLevelMeter';
 import { formatLocalizedDigits, useLanguage } from '../utils/i18n';
+import { useModalFocusTrap } from '../utils/phase3Helpers';
 import {
   KidsAvatarId,
   KidsDailyWird,
@@ -151,6 +160,7 @@ export const KidsHifzSection: React.FC = () => {
   // Child vs Supervisor view
   const [viewMode, setViewMode] = useState<'child' | 'supervisor'>('child');
   const [isGateModalOpen, setIsGateModalOpen] = useState<boolean>(false);
+  const gateModalRef = useRef<HTMLFormElement | null>(null);
   const [gateChallenge, setGateChallenge] = useState<ParentGateChallenge>(() =>
     generateParentGateChallenge()
   );
@@ -220,6 +230,9 @@ export const KidsHifzSection: React.FC = () => {
 
   // Phase 2: Child Remote Circle Join Modal & Live Sync state
   const [isJoinCircleModalOpen, setIsJoinCircleModalOpen] = useState<boolean>(false);
+  const joinCircleModalRef = useRef<HTMLFormElement | null>(null);
+  useModalFocusTrap(isGateModalOpen, gateModalRef, () => setIsGateModalOpen(false));
+  useModalFocusTrap(isJoinCircleModalOpen, joinCircleModalRef, () => setIsJoinCircleModalOpen(false));
   const [joinCircleCodeInput, setJoinCircleCodeInput] = useState<string>('');
   const [joinChildNameInput, setJoinChildNameInput] = useState<string>('');
   const [joinError, setJoinError] = useState<string | null>(null);
@@ -304,6 +317,99 @@ export const KidsHifzSection: React.FC = () => {
     () => RECITERS_LIST.find((r) => r.id === currentWird.reciterId) || RECITERS_LIST[1] || RECITERS_LIST[0],
     [currentWird.reciterId]
   );
+
+  const supervisorTabRefs = useRef<Record<'local' | 'remote', HTMLButtonElement | null>>({
+    local: null,
+    remote: null,
+  });
+  const inboxTabRefs = useRef<Record<'pending' | 'all', HTMLButtonElement | null>>({
+    pending: null,
+    all: null,
+  });
+  const wirdAudioRefs = useMemo(
+    () =>
+      buildKidsWirdAyahRefs(
+        currentWird.surahNumber,
+        currentWird.startAyah,
+        currentWird.endAyah
+      ),
+    [currentWird.surahNumber, currentWird.startAyah, currentWird.endAyah]
+  );
+  const [isWirdAudioCached, setIsWirdAudioCached] = useState(false);
+  const [isCachingWirdAudio, setIsCachingWirdAudio] = useState(false);
+  const [wirdCacheProgress, setWirdCacheProgress] = useState<{
+    completed: number;
+    total: number;
+  } | null>(null);
+  const wirdCacheAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void areAyahRefsCached(selectedReciter.serverKey, wirdAudioRefs).then((cached) => {
+      if (!cancelled) setIsWirdAudioCached(cached);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedReciter.serverKey, wirdAudioRefs]);
+
+  useEffect(() => {
+    return () => {
+      wirdCacheAbortRef.current?.abort();
+    };
+  }, []);
+
+  const handleToggleCacheWirdAudio = async () => {
+    if (isCachingWirdAudio) {
+      wirdCacheAbortRef.current?.abort();
+      return;
+    }
+    if (wirdAudioRefs.length === 0) return;
+
+    const controller = new AbortController();
+    wirdCacheAbortRef.current = controller;
+    setIsCachingWirdAudio(true);
+    setWirdCacheProgress({ completed: 0, total: wirdAudioRefs.length });
+    setAudioError(null);
+
+    try {
+      const res = await cacheAyahRefsBatch(selectedReciter.serverKey, wirdAudioRefs, {
+        signal: controller.signal,
+        onProgress: (completed, total) => setWirdCacheProgress({ completed, total }),
+      });
+
+      if (res.aborted) {
+        setStatusBanner(
+          tr('تم إيقاف تحميل تلاوة الورد مؤقتاً', 'Paused offline Wird download')
+        );
+      } else if (res.failed === 0) {
+        setIsWirdAudioCached(true);
+        setStatusBanner(
+          tr(
+            `أصبح ورد اليوم جاهزاً دون إنترنت (${toArabicIndic(res.total)} آيات)!`,
+            `Today's Wird is ready offline (${res.total} Ayahs)!`
+          )
+        );
+      } else {
+        const allReady = await areAyahRefsCached(selectedReciter.serverKey, wirdAudioRefs);
+        setIsWirdAudioCached(allReady);
+        setAudioError(
+          tr(
+            `تم حفظ ${toArabicIndic(res.cached)} من ${toArabicIndic(res.total)} آية فقط؛ تحقق من الإنترنت.`,
+            `Saved ${res.cached} of ${res.total} Ayahs; check internet connection.`
+          )
+        );
+      }
+    } catch {
+      setAudioError(
+        tr('تعذر حفظ التلاوة دون اتصال في هذا المتصفح.', 'Could not save audio offline in this browser.')
+      );
+    } finally {
+      setIsCachingWirdAudio(false);
+      setWirdCacheProgress(null);
+      wirdCacheAbortRef.current = null;
+    }
+  };
 
   // Helper to update and persist KidsHifzState
   const commitState = (updater: (prev: KidsHifzState) => KidsHifzState) => {
@@ -1035,13 +1141,53 @@ export const KidsHifzSection: React.FC = () => {
     runTadreebCycle(activeAyah.numberInSurah, 1);
   };
 
-  const handleSelectAyah = (ayahNum: number) => {
+  const handleSelectAyah = useCallback((ayahNum: number) => {
     stopRecitationSession(true);
     stopKidVoiceCheck(true);
     setStatusBanner(null);
     setAudioError(null);
     setCurrentAyahNumber(ayahNum);
-  };
+  }, []);
+
+  useEffect(() => {
+    if (viewMode !== 'child' || isGateModalOpen || isJoinCircleModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.getAttribute('role') === 'tab' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      const goNext = isEnglish ? e.key === 'ArrowRight' : e.key === 'ArrowLeft';
+      const goPrev = isEnglish ? e.key === 'ArrowLeft' : e.key === 'ArrowRight';
+
+      if (goNext && currentAyahNumber < currentWird.endAyah) {
+        e.preventDefault();
+        handleSelectAyah(currentAyahNumber + 1);
+      } else if (goPrev && currentAyahNumber > currentWird.startAyah) {
+        e.preventDefault();
+        handleSelectAyah(currentAyahNumber - 1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    viewMode,
+    isGateModalOpen,
+    isJoinCircleModalOpen,
+    isEnglish,
+    currentAyahNumber,
+    currentWird.startAyah,
+    currentWird.endAyah,
+    handleSelectAyah,
+  ]);
 
   const handleToggleKidVoiceTest = () => {
     if (isKidVoiceChecking) {
@@ -1770,7 +1916,7 @@ export const KidsHifzSection: React.FC = () => {
           <button
             type="button"
             onClick={() => setViewMode('child')}
-            className="min-h-[46px] px-5 py-2.5 rounded-xl bg-[#D9B45A] hover:bg-[#c9a349] text-[#1B1A17] font-bold text-sm flex items-center justify-center gap-2 shadow-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="min-h-[46px] px-5 py-2.5 rounded-xl bg-[#D9B45A] hover:bg-[#c9a349] text-[#1B1A17] font-bold text-sm flex items-center justify-center gap-2 shadow-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F6EFDD]"
           >
             <Lock className="w-4 h-4" />
             <span>{t('العودة وقفل شاشة الطفل', 'Back & Lock Child Screen')}</span>
@@ -1778,41 +1924,76 @@ export const KidsHifzSection: React.FC = () => {
         </div>
 
         {/* Supervisor Sub-Navigation: Local Device vs Remote Circle & Voice Inbox */}
-        <div className="flex flex-wrap gap-2 p-1.5 rounded-2xl bg-[#FBF7EE] dark:bg-[#10161f] border border-[#D9B45A]/30 dark:border-slate-800">
-          <button
-            type="button"
-            onClick={() => setSupervisorTab('local')}
-            className={`flex-1 min-w-[200px] min-h-[46px] px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors ${
-              supervisorTab === 'local'
-                ? 'bg-[#1F3A6E] text-[#F6EFDD] border border-[#648CD4]/45'
-                : 'text-[#6B6251] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
-            }`}
-          >
-            <Users className="w-4 h-4 text-[#D9B45A]" />
-            <span>{t('ملفات هذا الجهاز والورد المحلي', 'Device Profiles & Local Wird')}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSupervisorTab('remote')}
-            className={`flex-1 min-w-[200px] min-h-[46px] px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors ${
-              supervisorTab === 'remote'
-                ? 'bg-[#1F3A6E] text-[#F6EFDD] border border-[#648CD4]/45'
-                : 'text-[#6B6251] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
-            }`}
-          >
-            <Radio className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
-            <span>{t('الحلقة عن بُعد وصندوق التسميع', 'Remote Circle & Voice Inbox')}</span>
-            {pendingInboxCount > 0 && (
-              <span className="px-2 py-0.5 rounded-lg bg-[#D9B45A] text-[#1B1A17] text-[11px] font-bold tabular-nums">
-                {formatLocalizedDigits(pendingInboxCount, lang)}
-              </span>
-            )}
-          </button>
+        <div
+          role="tablist"
+          aria-label={t('أقسام لوحة المشرف', 'Supervisor panel sections')}
+          className="flex flex-wrap gap-2 p-1.5 rounded-2xl bg-[#FBF7EE] dark:bg-[#10161f] border border-[#D9B45A]/30 dark:border-slate-800"
+        >
+          {(
+            [
+              {
+                id: 'local' as const,
+                icon: <Users className="w-4 h-4 text-[#D9B45A]" />,
+                label: t('ملفات هذا الجهاز والورد المحلي', 'Device Profiles & Local Wird'),
+                badge: 0,
+              },
+              {
+                id: 'remote' as const,
+                icon: <Radio className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />,
+                label: t('الحلقة عن بُعد وصندوق التسميع', 'Remote Circle & Voice Inbox'),
+                badge: pendingInboxCount,
+              },
+            ]
+          ).map((tab, idx, arr) => {
+            const isSelected = supervisorTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                id={`kids-sup-tab-${tab.id}`}
+                ref={(el) => {
+                  supervisorTabRefs.current[tab.id] = el;
+                }}
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                aria-controls={`kids-sup-panel-${tab.id}`}
+                tabIndex={isSelected ? 0 : -1}
+                onClick={() => setSupervisorTab(tab.id)}
+                onKeyDown={(e) => {
+                  const nextIdx = resolveNextTabIndex(idx, e.key, arr.length, !isEnglish);
+                  if (nextIdx === null) return;
+                  e.preventDefault();
+                  const nextTab = arr[nextIdx];
+                  if (nextTab) {
+                    setSupervisorTab(nextTab.id);
+                    supervisorTabRefs.current[nextTab.id]?.focus();
+                  }
+                }}
+                className={`flex-1 min-w-[200px] min-h-[46px] px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                  isSelected
+                    ? 'bg-[#1F3A6E] text-[#F6EFDD] border border-[#648CD4]/45'
+                    : 'text-[#6B6251] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
+                }`}
+              >
+                {tab.icon}
+                <span>{tab.label}</span>
+                {tab.badge > 0 && (
+                  <span className="px-2 py-0.5 rounded-lg bg-[#D9B45A] text-[#1B1A17] text-[11px] font-bold tabular-nums">
+                    {formatLocalizedDigits(tab.badge, lang)}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
 
         {supervisorTab === 'remote' ? (
-          <div className="space-y-6">
+          <div
+            id="kids-sup-panel-remote"
+            role="tabpanel"
+            aria-labelledby="kids-sup-tab-remote"
+            className="space-y-6"
+          >
             {/* Cloud Persistence & Google Account Sync Bar */}
             <div className="rounded-2xl bg-[#FBF7EE] dark:bg-[#10161f] border border-[#D9B45A]/35 dark:border-slate-800 p-4 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1844,7 +2025,7 @@ export const KidsHifzSection: React.FC = () => {
                           type="button"
                           disabled={isCloudSyncing}
                           onClick={() => void handleSyncActiveCircleToCloud()}
-                          className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                          className="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                         >
                           <CloudUpload className="w-3.5 h-3.5" />
                           <span>{isCloudSyncing ? t('جارٍ الحفظ...', 'Syncing...') : t('مزامنة مع السحابة', 'Sync to Cloud')}</span>
@@ -1853,7 +2034,7 @@ export const KidsHifzSection: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => void signOutUser()}
-                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-[#D9B45A]/30 dark:border-slate-700 text-xs font-semibold text-[#5C5549] dark:text-slate-300 cursor-pointer"
+                        className="min-h-[40px] px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-[#D9B45A]/30 dark:border-slate-700 text-xs font-semibold text-[#5C5549] dark:text-slate-300 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
                         {t('تسجيل خروج', 'Sign Out')}
                       </button>
@@ -1863,7 +2044,7 @@ export const KidsHifzSection: React.FC = () => {
                       type="button"
                       disabled={isCloudSigningIn}
                       onClick={() => void signInWithGoogle()}
-                      className="min-h-[40px] px-4 py-2 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] disabled:opacity-50 border border-[#648CD4]/45 text-[#F6EFDD] text-xs font-bold flex items-center gap-2 cursor-pointer"
+                      className="min-h-[40px] px-4 py-2 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] disabled:opacity-50 border border-[#648CD4]/45 text-[#F6EFDD] text-xs font-bold flex items-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       <LogIn className="w-4 h-4 text-[#D9B45A]" />
                       <span>{isCloudSigningIn ? t('جارٍ الدخول...', 'Signing in...') : t('ربط حساب Google للحفظ الدائم', 'Sign in with Google to Sync')}</span>
@@ -1895,7 +2076,7 @@ export const KidsHifzSection: React.FC = () => {
                       type="button"
                       disabled={isCloudSyncing}
                       onClick={() => void handleOpenOrRestoreCloudCircle(c)}
-                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-[#D9B45A]/30 dark:border-slate-700 text-[11px] font-semibold text-[#1B1A17] dark:text-slate-200 hover:border-[#D9B45A] flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      className="min-h-[40px] px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-[#D9B45A]/30 dark:border-slate-700 text-[11px] font-semibold text-[#1B1A17] dark:text-slate-200 hover:border-[#D9B45A] flex items-center gap-1.5 cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       <span>{c.title}</span>
                       <span className="text-[#8A6418] dark:text-[#D9B45A] tabular-nums" dir="ltr">
@@ -1953,7 +2134,7 @@ export const KidsHifzSection: React.FC = () => {
                       value={createCircleTitle}
                       onChange={(e) => setCreateCircleTitle(e.target.value)}
                       placeholder={t('مثلاً: حلقة براعم الفجر', 'e.g. Dawn Buds Circle')}
-                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-sm text-[#1B1A17] dark:text-[#F6EFDD] outline-none focus:border-[#D9B45A]"
+                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-sm text-[#1B1A17] dark:text-[#F6EFDD] focus:border-[#D9B45A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     />
                   </div>
 
@@ -1967,14 +2148,14 @@ export const KidsHifzSection: React.FC = () => {
                       value={createSupervisorName}
                       onChange={(e) => setCreateSupervisorName(e.target.value)}
                       placeholder={t('مثلاً: الأستاذ أحمد أو أم عمر', 'e.g. Teacher Ahmad or Umm Omar')}
-                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-sm text-[#1B1A17] dark:text-[#F6EFDD] outline-none focus:border-[#D9B45A]"
+                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-sm text-[#1B1A17] dark:text-[#F6EFDD] focus:border-[#D9B45A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     />
                   </div>
 
                   <button
                     type="submit"
                     disabled={remoteLoading}
-                    className="w-full min-h-[46px] px-5 py-2.5 rounded-xl bg-[#D9B45A] hover:bg-[#c9a349] disabled:opacity-50 text-[#1B1A17] font-bold text-sm cursor-pointer transition-colors"
+                    className="w-full min-h-[46px] px-5 py-2.5 rounded-xl bg-[#D9B45A] hover:bg-[#c9a349] disabled:opacity-50 text-[#1B1A17] font-bold text-sm cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     {remoteLoading ? t('جارٍ الإنشاء...', 'Creating...') : t('إنشاء الحلقة وإصدار الكود', 'Create Circle & Generate Code')}
                   </button>
@@ -2010,7 +2191,7 @@ export const KidsHifzSection: React.FC = () => {
                       value={connectCircleCode}
                       onChange={(e) => setConnectCircleCode(e.target.value)}
                       placeholder={t('مثال: 482910', 'e.g. 482910')}
-                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-sm text-[#1B1A17] dark:text-[#F6EFDD] tabular-nums outline-none focus:border-[#D9B45A]"
+                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-sm text-[#1B1A17] dark:text-[#F6EFDD] tabular-nums focus:border-[#D9B45A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     />
                   </div>
 
@@ -2024,14 +2205,14 @@ export const KidsHifzSection: React.FC = () => {
                       value={connectAdminKey}
                       onChange={(e) => setConnectAdminKey(e.target.value)}
                       placeholder={t('أدخل مفتاح المشرف السري...', 'Enter secret supervisor key...')}
-                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-sm text-[#1B1A17] dark:text-[#F6EFDD] outline-none focus:border-[#D9B45A]"
+                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-sm text-[#1B1A17] dark:text-[#F6EFDD] focus:border-[#D9B45A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     />
                   </div>
 
                   <button
                     type="submit"
                     disabled={remoteLoading}
-                    className="w-full min-h-[46px] px-5 py-2.5 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] disabled:opacity-50 border border-[#648CD4]/45 text-[#F6EFDD] font-bold text-sm cursor-pointer transition-colors"
+                    className="w-full min-h-[46px] px-5 py-2.5 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] disabled:opacity-50 border border-[#648CD4]/45 text-[#F6EFDD] font-bold text-sm cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     {remoteLoading ? t('جارٍ التحقق...', 'Verifying...') : t('فتح لوحة الحلقة', 'Open Circle Panel')}
                   </button>
@@ -2065,7 +2246,7 @@ export const KidsHifzSection: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => refreshSupervisorCircle(supervisorSession, false)}
-                        className="min-h-[44px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-[#F3E9D2] dark:hover:bg-slate-800 border border-[#D9B45A]/30 dark:border-slate-700 text-xs font-bold text-[#1B1A17] dark:text-slate-200 flex items-center gap-1.5 cursor-pointer"
+                        className="min-h-[44px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-[#F3E9D2] dark:hover:bg-slate-800 border border-[#D9B45A]/30 dark:border-slate-700 text-xs font-bold text-[#1B1A17] dark:text-slate-200 flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
                         <RefreshCw className={`w-4 h-4 ${remoteLoading ? 'animate-spin' : ''}`} />
                         <span>{t('تحديث', 'Refresh')}</span>
@@ -2079,7 +2260,7 @@ export const KidsHifzSection: React.FC = () => {
                           setRemoteCircleKids([]);
                           setRemoteSubmissions([]);
                         }}
-                        className="min-h-[44px] px-3.5 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-950/70 border border-rose-300 dark:border-rose-500/35 text-xs font-bold text-rose-800 dark:text-rose-200 flex items-center gap-1.5 cursor-pointer"
+                        className="min-h-[44px] px-3.5 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-950/70 border border-rose-300 dark:border-rose-500/35 text-xs font-bold text-rose-800 dark:text-rose-200 flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
                         <LogOut className="w-4 h-4" />
                         <span>{t('إغلاق الجلسة', 'End Session')}</span>
@@ -2092,7 +2273,7 @@ export const KidsHifzSection: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => handleCopyText('childLink', childInviteUrl)}
-                      className="min-h-[44px] px-4 py-2.5 rounded-xl bg-white dark:bg-slate-950 hover:bg-[#F3E9D2]/60 dark:hover:bg-slate-900 border border-[#D9B45A]/25 dark:border-slate-800 text-xs font-semibold text-[#1B1A17] dark:text-slate-200 flex items-center justify-between gap-2 cursor-pointer"
+                      className="min-h-[44px] px-4 py-2.5 rounded-xl bg-white dark:bg-slate-950 hover:bg-[#F3E9D2]/60 dark:hover:bg-slate-900 border border-[#D9B45A]/25 dark:border-slate-800 text-xs font-semibold text-[#1B1A17] dark:text-slate-200 flex items-center justify-between gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       <span className="flex items-center gap-2">
                         <Link2 className="w-4 h-4 text-[#8A6418] dark:text-[#D9B45A]" />
@@ -2110,7 +2291,7 @@ export const KidsHifzSection: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => handleCopyText('adminLink', secretSupervisorUrl)}
-                      className="min-h-[44px] px-4 py-2.5 rounded-xl bg-white dark:bg-slate-950 hover:bg-[#F3E9D2]/60 dark:hover:bg-slate-900 border border-amber-400/50 dark:border-amber-500/30 text-xs font-semibold text-amber-950 dark:text-amber-100 flex items-center justify-between gap-2 cursor-pointer"
+                      className="min-h-[44px] px-4 py-2.5 rounded-xl bg-white dark:bg-slate-950 hover:bg-[#F3E9D2]/60 dark:hover:bg-slate-900 border border-amber-400/50 dark:border-amber-500/30 text-xs font-semibold text-amber-950 dark:text-amber-100 flex items-center justify-between gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       <span className="flex items-center gap-2">
                         <KeyRound className="w-4 h-4 text-[#8A6418] dark:text-amber-400" />
@@ -2158,8 +2339,9 @@ export const KidsHifzSection: React.FC = () => {
                             <button
                               key={kid.kidId}
                               type="button"
+                              aria-pressed={isSel}
                               onClick={() => setSelectedRemoteKidId(kid.kidId)}
-                              className={`w-full text-start p-3 rounded-xl border flex items-center justify-between gap-3 cursor-pointer transition-colors ${
+                              className={`w-full text-start p-3 rounded-xl border flex items-center justify-between gap-3 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                                 isSel
                                   ? 'bg-[#1F3A6E] dark:bg-[#1F3A6E]/55 border-[#D9B45A] text-[#F6EFDD]'
                                   : 'bg-white dark:bg-slate-950/80 border-[#D9B45A]/20 dark:border-slate-800 text-[#1B1A17] dark:text-slate-200 hover:border-[#D9B45A]'
@@ -2210,7 +2392,7 @@ export const KidsHifzSection: React.FC = () => {
                               endAyah: Math.min(meta.numberOfAyahs, meta.numberOfAyahs <= 10 ? meta.numberOfAyahs : 5),
                             }));
                           }}
-                          className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-xs text-[#1B1A17] dark:text-[#F6EFDD] outline-none focus:border-[#D9B45A]"
+                          className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-xs text-[#1B1A17] dark:text-[#F6EFDD] focus:border-[#D9B45A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                         >
                           {SURAHS_LIST.map((s) => (
                             <option key={s.number} value={s.number} className="bg-white text-[#1B1A17] dark:bg-slate-900 dark:text-[#F6EFDD]">
@@ -2238,7 +2420,7 @@ export const KidsHifzSection: React.FC = () => {
                                 );
                                 setRemoteWirdDraft((prev) => ({ ...prev, ...c }));
                               }}
-                              className="w-full min-h-[40px] px-2.5 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-xs text-[#1B1A17] dark:text-[#F6EFDD] tabular-nums"
+                              className="w-full min-h-[40px] px-2.5 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-xs text-[#1B1A17] dark:text-[#F6EFDD] tabular-nums focus:border-[#D9B45A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                             />
                           </div>
                           <div>
@@ -2256,7 +2438,7 @@ export const KidsHifzSection: React.FC = () => {
                                 );
                                 setRemoteWirdDraft((prev) => ({ ...prev, ...c }));
                               }}
-                              className="w-full min-h-[40px] px-2.5 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-xs text-[#1B1A17] dark:text-[#F6EFDD] tabular-nums"
+                              className="w-full min-h-[40px] px-2.5 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-xs text-[#1B1A17] dark:text-[#F6EFDD] tabular-nums focus:border-[#D9B45A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                             />
                           </div>
                           <div>
@@ -2269,7 +2451,7 @@ export const KidsHifzSection: React.FC = () => {
                                   repeatCount: Number(e.target.value) as KidsRepeatCount,
                                 }))
                               }
-                              className="w-full min-h-[40px] px-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-xs text-[#1B1A17] dark:text-[#F6EFDD]"
+                              className="w-full min-h-[40px] px-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-xs text-[#1B1A17] dark:text-[#F6EFDD] focus:border-[#D9B45A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                             >
                               <option value={3}>{t('٣ مرات', '3 times')}</option>
                               <option value={5}>{t('٥ مرات', '5 times')}</option>
@@ -2282,7 +2464,7 @@ export const KidsHifzSection: React.FC = () => {
                           type="button"
                           onClick={handlePushRemoteWird}
                           disabled={remoteLoading}
-                          className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-[#D9B45A] hover:bg-[#c9a349] disabled:opacity-50 text-[#1B1A17] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                          className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-[#D9B45A] hover:bg-[#c9a349] disabled:opacity-50 text-[#1B1A17] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                         >
                           <Send className="w-4 h-4" />
                           <span>{t('اعتماد وإرسال الورد لجهاز الطفل', "Approve & Send Wird to Child's Device")}</span>
@@ -2293,16 +2475,42 @@ export const KidsHifzSection: React.FC = () => {
 
                   {/* Async Voice Recitation Inbox */}
                   <div className="rounded-2xl bg-[#FBF7EE] dark:bg-[#10161f] border border-[#D9B45A]/30 dark:border-slate-800 p-4 sm:p-5 space-y-4 flex flex-col">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-base font-bold text-[#1B1A17] dark:text-[#F6EFDD] flex items-center gap-2">
                         <Inbox className="w-4 h-4 text-[#8A6418] dark:text-[#D9B45A]" />
                         <span>{t('صندوق التسميع الصوتي', 'Voice Recitation Inbox')}</span>
                       </h3>
-                      <div className="flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/25 dark:border-slate-800">
+                      <div
+                        role="tablist"
+                        aria-label={t('تصفية صندوق التسميع', 'Voice inbox filter')}
+                        className="flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/25 dark:border-slate-800"
+                      >
                         <button
+                          id="kids-inbox-tab-pending"
+                          ref={(el) => {
+                            inboxTabRefs.current.pending = el;
+                          }}
                           type="button"
+                          role="tab"
+                          aria-selected={inboxFilter === 'pending'}
+                          aria-controls="kids-inbox-panel"
+                          tabIndex={inboxFilter === 'pending' ? 0 : -1}
                           onClick={() => setInboxFilter('pending')}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                          onKeyDown={(e) => {
+                            if (
+                              handleTabListKeyNavigation(
+                                0,
+                                e.key,
+                                KIDS_INBOX_TABS,
+                                !isEnglish,
+                                setInboxFilter,
+                                inboxTabRefs.current
+                              )
+                            ) {
+                              e.preventDefault();
+                            }
+                          }}
+                          className={`min-h-[40px] px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                             inboxFilter === 'pending'
                               ? 'bg-[#1F3A6E] text-[#F6EFDD]'
                               : 'text-[#6B6251] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white'
@@ -2311,9 +2519,31 @@ export const KidsHifzSection: React.FC = () => {
                           {t(`قيد الانتظار (${toArabicIndic(pendingInboxCount)})`, `Pending (${pendingInboxCount})`)}
                         </button>
                         <button
+                          id="kids-inbox-tab-all"
+                          ref={(el) => {
+                            inboxTabRefs.current.all = el;
+                          }}
                           type="button"
+                          role="tab"
+                          aria-selected={inboxFilter === 'all'}
+                          aria-controls="kids-inbox-panel"
+                          tabIndex={inboxFilter === 'all' ? 0 : -1}
                           onClick={() => setInboxFilter('all')}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                          onKeyDown={(e) => {
+                            if (
+                              handleTabListKeyNavigation(
+                                1,
+                                e.key,
+                                KIDS_INBOX_TABS,
+                                !isEnglish,
+                                setInboxFilter,
+                                inboxTabRefs.current
+                              )
+                            ) {
+                              e.preventDefault();
+                            }
+                          }}
+                          className={`min-h-[40px] px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                             inboxFilter === 'all'
                               ? 'bg-[#1F3A6E] text-[#F6EFDD]'
                               : 'text-[#6B6251] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white'
@@ -2324,6 +2554,11 @@ export const KidsHifzSection: React.FC = () => {
                       </div>
                     </div>
 
+                    <div
+                      id="kids-inbox-panel"
+                      role="tabpanel"
+                      aria-labelledby={`kids-inbox-tab-${inboxFilter}`}
+                    >
                     {filteredSubmissions.length === 0 ? (
                       <div className="p-8 rounded-xl bg-white dark:bg-slate-950/70 border border-[#D9B45A]/20 dark:border-slate-800 text-center text-xs text-[#6B6251] dark:text-slate-400">
                         {inboxFilter === 'pending'
@@ -2378,7 +2613,7 @@ export const KidsHifzSection: React.FC = () => {
                                     disabled={evaluatingSubId === sub.id}
                                     onClick={() => void handleAutoEvaluateSubmission(sub)}
                                     title={t('تشغيل التقييم الآلي للتسجيل', 'Run automatic recitation evaluation')}
-                                    className="min-h-[40px] px-3 py-2 rounded-xl bg-[#F3E9D2] dark:bg-slate-900 hover:bg-[#eadbbb] dark:hover:bg-slate-800 border border-[#D9B45A]/35 text-[#8A6418] dark:text-[#D9B45A] text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                    className="min-h-[40px] px-3 py-2 rounded-xl bg-[#F3E9D2] dark:bg-slate-900 hover:bg-[#eadbbb] dark:hover:bg-slate-800 border border-[#D9B45A]/35 text-[#8A6418] dark:text-[#D9B45A] text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                                   >
                                     <Sparkles className={`w-3.5 h-3.5 ${evaluatingSubId === sub.id ? 'animate-spin' : ''}`} />
                                     <span>
@@ -2393,7 +2628,7 @@ export const KidsHifzSection: React.FC = () => {
                                   <button
                                     type="button"
                                     onClick={() => handlePlayRemoteAudioUrl(sub.id, sub.audioDataUrl)}
-                                    className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#D9B45A] text-[#1B1A17] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                                    className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#D9B45A] text-[#1B1A17] text-xs font-bold flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                                   >
                                     {isPlayingClip ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                                     <span>{isPlayingClip ? t('إيقاف', 'Stop') : t('استماع', 'Listen')}</span>
@@ -2471,13 +2706,13 @@ export const KidsHifzSection: React.FC = () => {
                                       }))
                                     }
                                     placeholder={t('رسالة تشجيعية أو ملاحظة قصيرة للطفل...', 'Encouraging message or short note for the child...')}
-                                    className="flex-1 min-w-[160px] min-h-[38px] px-3 rounded-lg bg-[#FBF7EE] dark:bg-slate-900 border border-[#D9B45A]/25 dark:border-slate-800 text-xs text-[#1B1A17] dark:text-[#F6EFDD] outline-none focus:border-[#D9B45A]"
+                                    className="flex-1 min-w-[160px] min-h-[40px] px-3 rounded-lg bg-[#FBF7EE] dark:bg-slate-900 border border-[#D9B45A]/25 dark:border-slate-800 text-xs text-[#1B1A17] dark:text-[#F6EFDD] focus:border-[#D9B45A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                                   />
                                   <button
                                     type="button"
                                     onClick={() => handleToggleSupervisorVoiceDraft(sub.id)}
                                     title={t('تسجيل توجيه صوتي قصير للطفل', 'Record a short voice note for the child')}
-                                    className={`min-h-[38px] px-3 rounded-lg border text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0 ${
+                                    className={`min-h-[40px] px-3 rounded-lg border text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                                       isSupRecording
                                         ? 'bg-rose-600 border-rose-400 text-white'
                                         : hasSupAudio
@@ -2504,7 +2739,7 @@ export const KidsHifzSection: React.FC = () => {
                                     type="button"
                                     disabled={reviewingSubId === sub.id}
                                     onClick={() => handleReviewRemoteSubmission(sub.id, 'approved')}
-                                    className="flex-1 min-h-[40px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                                    className="flex-1 min-h-[40px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                                   >
                                     <Star className="w-3.5 h-3.5 fill-white" />
                                     <span>{t('اعتماد الإتقان (+نجوم)', 'Approve Mastery (+Stars)')}</span>
@@ -2513,7 +2748,7 @@ export const KidsHifzSection: React.FC = () => {
                                     type="button"
                                     disabled={reviewingSubId === sub.id}
                                     onClick={() => handleReviewRemoteSubmission(sub.id, 'retry')}
-                                    className="min-h-[40px] px-3 py-1.5 rounded-xl bg-amber-100 dark:bg-amber-500/20 hover:bg-amber-200 dark:hover:bg-amber-500/30 border border-amber-400/50 text-amber-900 dark:text-amber-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                                    className="min-h-[40px] px-3 py-1.5 rounded-xl bg-amber-100 dark:bg-amber-500/20 hover:bg-amber-200 dark:hover:bg-amber-500/30 border border-amber-400/50 text-amber-900 dark:text-amber-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                                   >
                                     <RotateCcw className="w-3.5 h-3.5" />
                                     <span>{t('طلب إعادة لطيفة', 'Gentle Retry')}</span>
@@ -2525,13 +2760,19 @@ export const KidsHifzSection: React.FC = () => {
                         })}
                       </div>
                     )}
+                    </div>
                   </div>
                 </div>
               </>
             )}
           </div>
         ) : (
-          <>
+          <div
+            id="kids-sup-panel-local"
+            role="tabpanel"
+            aria-labelledby="kids-sup-tab-local"
+            className="space-y-6"
+          >
         {/* Kid Profiles Switcher & Creator */}
         <div className="rounded-2xl bg-[#FBF7EE] dark:bg-[#10161f] border border-[#D9B45A]/30 dark:border-slate-800 p-4 sm:p-6 space-y-4">
           <div className="flex items-center justify-between gap-3">
@@ -2560,8 +2801,9 @@ export const KidsHifzSection: React.FC = () => {
                 >
                   <button
                     type="button"
+                    aria-pressed={isSelected}
                     onClick={() => commitState((prev) => ({ ...prev, activeProfileId: prof.id }))}
-                    className="flex-1 text-start flex items-center gap-3 cursor-pointer min-w-0"
+                    className="flex-1 min-h-[44px] text-start flex items-center gap-3 cursor-pointer min-w-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     <span
                       className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
@@ -2596,7 +2838,7 @@ export const KidsHifzSection: React.FC = () => {
                       }}
                       title={t('فك ارتباط هذا الملف بالحلقة عن بُعد', 'Unlink this profile from remote circle')}
                       aria-label={t(`فك ارتباط ${displayKidName(prof.name)} بالحلقة`, `Unlink ${displayKidName(prof.name)} from circle`)}
-                      className="min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center text-amber-500 dark:text-amber-300 hover:text-amber-600 dark:hover:text-amber-200 hover:bg-amber-500/15 cursor-pointer shrink-0"
+                      className="min-w-[40px] min-h-[40px] rounded-lg flex items-center justify-center text-amber-500 dark:text-amber-300 hover:text-amber-600 dark:hover:text-amber-200 hover:bg-amber-500/15 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       <LogOut className="w-4 h-4" />
                     </button>
@@ -2618,7 +2860,7 @@ export const KidsHifzSection: React.FC = () => {
                         });
                       }}
                       aria-label={t(`حذف ملف ${displayKidName(prof.name)}`, `Delete ${displayKidName(prof.name)} profile`)}
-                      className="min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center text-slate-400 hover:text-rose-500 dark:hover:text-rose-400 hover:bg-rose-500/15 cursor-pointer shrink-0"
+                      className="min-w-[40px] min-h-[40px] rounded-lg flex items-center justify-center text-slate-400 hover:text-rose-500 dark:hover:text-rose-400 hover:bg-rose-500/15 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -2636,7 +2878,7 @@ export const KidsHifzSection: React.FC = () => {
               onChange={(e) => setNewKidName(e.target.value)}
               placeholder={t('اسم الطفل الجديد (مثلاً: مريم أو يوسف)...', 'New child name (e.g. Maryam or Yusuf)...')}
               aria-label={t('اسم الطفل الجديد', 'New child name')}
-              className="flex-1 min-h-[44px] px-4 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-sm text-[#1B1A17] dark:text-[#F6EFDD] outline-none focus:border-[#D9B45A]"
+              className="flex-1 min-h-[44px] px-4 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-sm text-[#1B1A17] dark:text-[#F6EFDD] focus:border-[#D9B45A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             />
             <div className="flex items-center gap-1.5">
               {KIDS_AVATARS.map((av) => {
@@ -2645,10 +2887,11 @@ export const KidsHifzSection: React.FC = () => {
                   <button
                     key={av.id}
                     type="button"
+                    aria-pressed={newKidAvatar === av.id}
                     onClick={() => setNewKidAvatar(av.id)}
                     title={avLabel}
                     aria-label={avLabel}
-                    className={`min-w-[42px] min-h-[42px] rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
+                    className={`min-w-[42px] min-h-[42px] rounded-xl border flex items-center justify-center cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                       newKidAvatar === av.id
                         ? 'bg-[#D9B45A] text-[#1B1A17] border-[#D9B45A]'
                         : 'bg-white dark:bg-slate-950 text-[#6B6251] dark:text-slate-300 border-[#D9B45A]/25 dark:border-slate-800 hover:border-[#D9B45A]'
@@ -2662,7 +2905,7 @@ export const KidsHifzSection: React.FC = () => {
             <button
               type="submit"
               disabled={!newKidName.trim()}
-              className="min-h-[44px] px-5 py-2 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] disabled:opacity-45 border border-[#648CD4]/45 text-[#F6EFDD] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+              className="min-h-[44px] px-5 py-2 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] disabled:opacity-45 border border-[#648CD4]/45 text-[#F6EFDD] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               <Plus className="w-4 h-4" />
               <span>{t('إضافة طفل', 'Add Child')}</span>
@@ -2687,8 +2930,9 @@ export const KidsHifzSection: React.FC = () => {
                     <button
                       key={s.number}
                       type="button"
+                      aria-pressed={active}
                       onClick={() => handleSelectSurahForWird(s.number)}
-                      className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                      className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                         active
                           ? 'bg-[#D9B45A] text-[#1B1A17] border-[#D9B45A] font-bold'
                           : 'bg-white dark:bg-slate-950 text-[#1B1A17] dark:text-slate-200 border-[#D9B45A]/25 dark:border-slate-800 hover:border-[#D9B45A]'
@@ -2711,7 +2955,7 @@ export const KidsHifzSection: React.FC = () => {
                   id="kids-surah-select"
                   value={currentWird.surahNumber}
                   onChange={(e) => handleSelectSurahForWird(Number(e.target.value))}
-                  className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-sm text-[#1B1A17] dark:text-[#F6EFDD] outline-none focus:border-[#D9B45A]"
+                  className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-sm text-[#1B1A17] dark:text-[#F6EFDD] focus:border-[#D9B45A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   {SURAHS_LIST.map((s) => (
                     <option key={s.number} value={s.number} className="bg-white text-[#1B1A17] dark:bg-slate-900 dark:text-[#F6EFDD]">
@@ -2735,7 +2979,7 @@ export const KidsHifzSection: React.FC = () => {
                   max={surahMeta.numberOfAyahs}
                   value={currentWird.startAyah}
                   onChange={(e) => handleUpdateWird({ startAyah: Number(e.target.value) })}
-                  className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-sm text-[#1B1A17] dark:text-[#F6EFDD] tabular-nums outline-none focus:border-[#D9B45A]"
+                  className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-sm text-[#1B1A17] dark:text-[#F6EFDD] tabular-nums focus:border-[#D9B45A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 />
               </div>
 
@@ -2750,7 +2994,7 @@ export const KidsHifzSection: React.FC = () => {
                   max={surahMeta.numberOfAyahs}
                   value={currentWird.endAyah}
                   onChange={(e) => handleUpdateWird({ endAyah: Number(e.target.value) })}
-                  className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-sm text-[#1B1A17] dark:text-[#F6EFDD] tabular-nums outline-none focus:border-[#D9B45A]"
+                  className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-sm text-[#1B1A17] dark:text-[#F6EFDD] tabular-nums focus:border-[#D9B45A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 />
               </div>
 
@@ -2762,7 +3006,7 @@ export const KidsHifzSection: React.FC = () => {
                   id="kids-reciter-select"
                   value={currentWird.reciterId}
                   onChange={(e) => handleUpdateWird({ reciterId: e.target.value })}
-                  className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-sm text-[#1B1A17] dark:text-[#F6EFDD] outline-none focus:border-[#D9B45A]"
+                  className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/30 dark:border-slate-800 text-sm text-[#1B1A17] dark:text-[#F6EFDD] focus:border-[#D9B45A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   {RECITERS_LIST.map((r) => (
                     <option key={r.id} value={r.id} className="bg-white text-[#1B1A17] dark:bg-slate-900 dark:text-[#F6EFDD]">
@@ -2782,8 +3026,9 @@ export const KidsHifzSection: React.FC = () => {
                     <button
                       key={cnt}
                       type="button"
+                      aria-pressed={currentWird.repeatCount === cnt}
                       onClick={() => handleUpdateWird({ repeatCount: cnt })}
-                      className={`min-h-[38px] rounded-lg text-xs font-bold tabular-nums transition-colors cursor-pointer ${
+                      className={`min-h-[44px] rounded-lg text-xs font-bold tabular-nums transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                         currentWird.repeatCount === cnt
                           ? 'bg-[#1F3A6E] text-[#F6EFDD] border border-[#648CD4]/50'
                           : 'text-[#6B6251] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white'
@@ -2808,8 +3053,9 @@ export const KidsHifzSection: React.FC = () => {
                     <button
                       key={mode.id}
                       type="button"
+                      aria-pressed={currentWird.repeatDelayMode === mode.id}
                       onClick={() => handleUpdateWird({ repeatDelayMode: mode.id })}
-                      className={`min-h-[38px] rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                      className={`min-h-[44px] rounded-lg text-xs font-bold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                         currentWird.repeatDelayMode === mode.id
                           ? 'bg-[#1F3A6E] text-[#F6EFDD] border border-[#648CD4]/50'
                           : 'text-[#6B6251] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white'
@@ -2826,8 +3072,9 @@ export const KidsHifzSection: React.FC = () => {
             <div className="flex flex-col sm:flex-row gap-3 pt-2">
               <button
                 type="button"
+                aria-pressed={currentWird.autoAdvanceAyah}
                 onClick={() => handleUpdateWird({ autoAdvanceAyah: !currentWird.autoAdvanceAyah })}
-                className={`flex-1 min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center justify-between cursor-pointer ${
+                className={`flex-1 min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center justify-between cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   currentWird.autoAdvanceAyah
                     ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-400 dark:border-emerald-500/40 text-emerald-900 dark:text-emerald-200'
                     : 'bg-white dark:bg-slate-950 border-[#D9B45A]/25 dark:border-slate-800 text-[#4B4539] dark:text-slate-300'
@@ -2839,10 +3086,11 @@ export const KidsHifzSection: React.FC = () => {
 
               <button
                 type="button"
+                aria-pressed={activeProfile.soundEffectsEnabled}
                 onClick={() =>
                   updateActiveProfile((p) => ({ ...p, soundEffectsEnabled: !p.soundEffectsEnabled }))
                 }
-                className={`flex-1 min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center justify-between cursor-pointer ${
+                className={`flex-1 min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center justify-between cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   activeProfile.soundEffectsEnabled
                     ? 'bg-[#1F3A6E] dark:bg-[#1F3A6E]/40 border-[#648CD4]/45 text-[#F6EFDD]'
                     : 'bg-white dark:bg-slate-950 border-[#D9B45A]/25 dark:border-slate-800 text-[#4B4539] dark:text-slate-300'
@@ -2863,7 +3111,7 @@ export const KidsHifzSection: React.FC = () => {
               <button
                 type="button"
                 onClick={handleApproveEntireWird}
-                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                className="min-h-[42px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>{t('اعتماد الورد كاملاً', 'Approve Entire Wird')}</span>
@@ -2879,7 +3127,7 @@ export const KidsHifzSection: React.FC = () => {
                 <button
                   type="button"
                   onClick={handlePlayRecordedVoice}
-                  className="min-h-[40px] px-4 py-2 rounded-xl bg-[#D9B45A] text-[#1B1A17] text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
+                  className="min-h-[40px] px-4 py-2 rounded-xl bg-[#D9B45A] text-[#1B1A17] text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   {isPlayingRecorded ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                   <span>{isPlayingRecorded ? t('إيقاف', 'Stop') : t('استماع', 'Listen')}</span>
@@ -2919,9 +3167,10 @@ export const KidsHifzSection: React.FC = () => {
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
+                        aria-pressed={retryFlagged}
                         onClick={() => handleRequestRetryAyah(ayah.numberInSurah)}
                         title={t('طلب إعادة لطيفة لهذه الآية', 'Request a gentle retry for this Ayah')}
-                        className={`min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
+                        className={`min-h-[42px] px-3 py-2 rounded-lg text-xs font-semibold border cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                           retryFlagged
                             ? 'bg-amber-100 dark:bg-amber-500/20 border-amber-400/50 text-amber-900 dark:text-amber-200'
                             : 'bg-[#FBF7EE] dark:bg-slate-900 border-[#D9B45A]/25 dark:border-slate-800 text-[#4B4539] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
@@ -2931,8 +3180,9 @@ export const KidsHifzSection: React.FC = () => {
                       </button>
                       <button
                         type="button"
+                        aria-pressed={mastered}
                         onClick={() => handleToggleMasteredBySupervisor(ayah.numberInSurah)}
-                        className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold border flex items-center gap-1 cursor-pointer transition-colors ${
+                        className={`min-h-[42px] px-3.5 py-2 rounded-lg text-xs font-bold border flex items-center gap-1 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                           mastered
                             ? 'bg-emerald-50 dark:bg-emerald-600/25 border-emerald-400/60 text-emerald-800 dark:text-emerald-200'
                             : 'bg-[#1F3A6E] border-[#648CD4]/45 text-[#F6EFDD]'
@@ -2948,7 +3198,7 @@ export const KidsHifzSection: React.FC = () => {
             </div>
           </div>
         </div>
-        </>
+        </div>
         )}
       </section>
     );
@@ -3004,7 +3254,7 @@ export const KidsHifzSection: React.FC = () => {
               type="button"
               onClick={() => refreshChildFromRemote(false)}
               disabled={isSyncingKidRemote}
-              className="min-h-[44px] px-3.5 py-2 rounded-xl bg-emerald-950/60 hover:bg-emerald-950 border border-emerald-400/50 text-emerald-100 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+              className="min-h-[44px] px-3.5 py-2 rounded-xl bg-emerald-950/60 hover:bg-emerald-950 border border-emerald-400/50 text-emerald-100 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               <RefreshCw className={`w-4 h-4 ${isSyncingKidRemote ? 'animate-spin' : ''}`} />
               <span>{t('مزامنة الحلقة', 'Sync Circle')}</span>
@@ -3017,7 +3267,7 @@ export const KidsHifzSection: React.FC = () => {
                 setJoinError(null);
                 setIsJoinCircleModalOpen(true);
               }}
-              className="min-h-[44px] px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 dark:bg-[#1F3A6E]/80 dark:hover:bg-[#1F3A6E] border border-[#648CD4]/45 text-[#F6EFDD] text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+              className="min-h-[44px] px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 dark:bg-[#1F3A6E]/80 dark:hover:bg-[#1F3A6E] border border-[#648CD4]/45 text-[#F6EFDD] text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               <Link2 className="w-4 h-4 text-[#D9B45A]" />
               <span>{t('انضمام لحلقة بكود', 'Join Circle with Code')}</span>
@@ -3026,6 +3276,42 @@ export const KidsHifzSection: React.FC = () => {
 
           <button
             type="button"
+            onClick={() => void handleToggleCacheWirdAudio()}
+            className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+              isCachingWirdAudio
+                ? 'bg-rose-600/80 border-rose-300/60 text-white'
+                : isWirdAudioCached
+                ? 'bg-emerald-950/60 border-emerald-400/50 text-emerald-100'
+                : 'bg-white/10 hover:bg-white/20 dark:bg-slate-900/90 dark:hover:bg-slate-800 border-white/20 dark:border-slate-700 text-[#F6EFDD]'
+            }`}
+            title={t('تنزيل تلاوة الورد الحالي للاستماع دون إنترنت', "Save today's Wird audio for offline practice")}
+          >
+            {isCachingWirdAudio ? (
+              <>
+                <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
+                <span>
+                  {t(
+                    `${toArabicIndic(wirdCacheProgress?.completed || 0)}/${toArabicIndic(wirdCacheProgress?.total || wirdAudioRefs.length)}`,
+                    `${wirdCacheProgress?.completed || 0}/${wirdCacheProgress?.total || wirdAudioRefs.length}`
+                  )}
+                </span>
+              </>
+            ) : isWirdAudioCached ? (
+              <>
+                <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
+                <span>{t('جاهز أوفلاين', 'Offline Ready')}</span>
+              </>
+            ) : (
+              <>
+                <Download className="w-4 h-4 text-[#D9B45A] shrink-0" />
+                <span>{t('حفظ الورد أوفلاين', 'Save Wird Offline')}</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={activeProfile.soundEffectsEnabled}
             onClick={() =>
               updateActiveProfile((p) => ({ ...p, soundEffectsEnabled: !p.soundEffectsEnabled }))
             }
@@ -3034,7 +3320,7 @@ export const KidsHifzSection: React.FC = () => {
                 ? t('كتم أصوات التشجيع', 'Mute reward sounds')
                 : t('تفعيل أصوات التشجيع', 'Enable reward sounds')
             }
-            className="min-w-[44px] min-h-[44px] rounded-xl bg-white/10 dark:bg-slate-900/90 border border-white/20 dark:border-slate-700 text-[#F6EFDD] hover:text-[#D9B45A] flex items-center justify-center cursor-pointer transition-colors"
+            className="min-w-[44px] min-h-[44px] rounded-xl bg-white/10 dark:bg-slate-900/90 border border-white/20 dark:border-slate-700 text-[#F6EFDD] hover:text-[#D9B45A] flex items-center justify-center cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
           >
             {activeProfile.soundEffectsEnabled ? (
               <Volume2 className="w-5 h-5" />
@@ -3046,7 +3332,7 @@ export const KidsHifzSection: React.FC = () => {
           <button
             type="button"
             onClick={openParentGate}
-            className="min-h-[44px] px-4 py-2 rounded-xl bg-white/10 dark:bg-slate-900/90 hover:bg-white/20 dark:hover:bg-slate-800 border border-[#D9B45A]/45 text-[#F6EFDD] text-xs font-bold flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap"
+            className="min-h-[44px] px-4 py-2 rounded-xl bg-white/10 dark:bg-slate-900/90 hover:bg-white/20 dark:hover:bg-slate-800 border border-[#D9B45A]/45 text-[#F6EFDD] text-xs font-bold flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
           >
             <Lock className="w-4 h-4 text-[#D9B45A]" />
             <span>{t('بوابة المشرف', 'Supervisor Gate')}</span>
@@ -3092,9 +3378,10 @@ export const KidsHifzSection: React.FC = () => {
             <button
               key={ayahNum}
               type="button"
+              aria-pressed={isCurrent}
               onClick={() => handleSelectAyah(ayahNum)}
               aria-label={t(`الانتقال إلى الآية ${ayahNum}`, `Go to Ayah ${ayahNum}`)}
-              className={`min-w-[46px] min-h-[46px] px-3 rounded-2xl border font-bold text-sm tabular-nums flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+              className={`min-w-[46px] min-h-[46px] px-3 rounded-2xl border font-bold text-sm tabular-nums flex items-center justify-center gap-1.5 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                 isCurrent
                   ? 'bg-[#D9B45A] text-[#1B1A17] border-[#8A6418] dark:border-[#F6EFDD] scale-105 shadow-lg'
                   : mastered
@@ -3130,7 +3417,7 @@ export const KidsHifzSection: React.FC = () => {
           <button
             type="button"
             onClick={() => setReloadNonce((n) => n + 1)}
-            className="min-h-[46px] px-6 py-2.5 rounded-xl bg-[#1F3A6E] text-[#F6EFDD] font-bold text-sm flex items-center gap-2 cursor-pointer"
+            className="min-h-[46px] px-6 py-2.5 rounded-xl bg-[#1F3A6E] text-[#F6EFDD] font-bold text-sm flex items-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
           >
             <RefreshCw className="w-4 h-4" />
             <span>{t('إعادة المحاولة', 'Try Again')}</span>
@@ -3271,7 +3558,7 @@ export const KidsHifzSection: React.FC = () => {
               <button
                 type="button"
                 onClick={handleFinishRepeatTurnNow}
-                className="min-h-[44px] px-5 py-2 rounded-xl bg-sky-100 dark:bg-sky-500/20 hover:bg-sky-200 dark:hover:bg-sky-500/30 border border-sky-400/50 text-sky-900 dark:text-sky-100 text-xs font-bold cursor-pointer transition-colors"
+                className="min-h-[44px] px-5 py-2 rounded-xl bg-sky-100 dark:bg-sky-500/20 hover:bg-sky-200 dark:hover:bg-sky-500/30 border border-sky-400/50 text-sky-900 dark:text-sky-100 text-xs font-bold cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {t('انتهيت من الترديد الآن ← التالي', 'Done repeating → Next')}
               </button>
@@ -3354,7 +3641,7 @@ export const KidsHifzSection: React.FC = () => {
               type="button"
               disabled={!canGoPrev}
               onClick={() => activeAyah && handleSelectAyah(activeAyah.numberInSurah - 1)}
-              className="min-h-[54px] px-4 py-3 rounded-2xl bg-white dark:bg-slate-950 hover:bg-[#F3E9D2] dark:hover:bg-slate-900 disabled:opacity-35 border border-[#D9B45A]/30 dark:border-slate-800 text-[#1B1A17] dark:text-[#F6EFDD] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+              className="min-h-[54px] px-4 py-3 rounded-2xl bg-white dark:bg-slate-950 hover:bg-[#F3E9D2] dark:hover:bg-slate-900 disabled:opacity-35 border border-[#D9B45A]/30 dark:border-slate-800 text-[#1B1A17] dark:text-[#F6EFDD] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               {isEnglish ? (
                 <ChevronLeft className="w-5 h-5 text-[#8A6418] dark:text-[#D9B45A]" />
@@ -3367,7 +3654,7 @@ export const KidsHifzSection: React.FC = () => {
             <button
               type="button"
               onClick={handleRestartAyah}
-              className="min-h-[54px] px-4 py-3 rounded-2xl bg-white dark:bg-slate-950 hover:bg-[#F3E9D2] dark:hover:bg-slate-900 border border-[#D9B45A]/30 dark:border-slate-800 text-[#1B1A17] dark:text-[#F6EFDD] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+              className="min-h-[54px] px-4 py-3 rounded-2xl bg-white dark:bg-slate-950 hover:bg-[#F3E9D2] dark:hover:bg-slate-900 border border-[#D9B45A]/30 dark:border-slate-800 text-[#1B1A17] dark:text-[#F6EFDD] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               <RotateCcw className="w-5 h-5 text-[#8A6418] dark:text-[#D9B45A]" />
               <span>{t('إعادة الآية', 'Repeat Ayah')}</span>
@@ -3377,7 +3664,7 @@ export const KidsHifzSection: React.FC = () => {
               <button
                 type="button"
                 onClick={handleToggleKidVoiceTest}
-                className={`min-h-[54px] px-4 py-3 rounded-2xl border font-bold text-sm flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+                className={`min-h-[54px] px-4 py-3 rounded-2xl border font-bold text-sm flex items-center justify-center gap-2 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   isKidVoiceChecking
                     ? 'bg-emerald-600 border-emerald-400 text-white'
                     : 'bg-emerald-50 dark:bg-emerald-950/70 hover:bg-emerald-100 dark:hover:bg-emerald-900 border-emerald-400 dark:border-emerald-500/45 text-emerald-900 dark:text-emerald-200'
@@ -3391,7 +3678,7 @@ export const KidsHifzSection: React.FC = () => {
             <button
               type="button"
               onClick={handleToggleVoiceRecord}
-              className={`min-h-[54px] px-4 py-3 rounded-2xl border font-bold text-sm flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+              className={`min-h-[54px] px-4 py-3 rounded-2xl border font-bold text-sm flex items-center justify-center gap-2 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                 isRecordingVoice
                   ? 'bg-rose-600 border-rose-400 text-white'
                   : 'bg-[#1F3A6E] hover:bg-[#2E5499] border-[#648CD4]/45 text-[#F6EFDD]'
@@ -3405,7 +3692,7 @@ export const KidsHifzSection: React.FC = () => {
               type="button"
               disabled={!canGoNext}
               onClick={() => activeAyah && handleSelectAyah(activeAyah.numberInSurah + 1)}
-              className="min-h-[54px] px-4 py-3 rounded-2xl bg-white dark:bg-slate-950 hover:bg-[#F3E9D2] dark:hover:bg-slate-900 disabled:opacity-35 border border-[#D9B45A]/30 dark:border-slate-800 text-[#1B1A17] dark:text-[#F6EFDD] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+              className="min-h-[54px] px-4 py-3 rounded-2xl bg-white dark:bg-slate-950 hover:bg-[#F3E9D2] dark:hover:bg-slate-900 disabled:opacity-35 border border-[#D9B45A]/30 dark:border-slate-800 text-[#1B1A17] dark:text-[#F6EFDD] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               <span>{t('التالية', 'Next')}</span>
               {isEnglish ? (
@@ -3436,7 +3723,7 @@ export const KidsHifzSection: React.FC = () => {
                     <button
                       type="button"
                       onClick={handlePlayRecordedVoice}
-                      className="min-h-[42px] px-4 py-2 rounded-xl bg-[#D9B45A] text-[#1B1A17] font-bold text-xs flex items-center gap-2 cursor-pointer"
+                      className="min-h-[42px] px-4 py-2 rounded-xl bg-[#D9B45A] text-[#1B1A17] font-bold text-xs flex items-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       {isPlayingRecorded ? <Square className="w-4 h-4" /> : <Play className="w-4 h-4" />}
                       <span>
@@ -3451,7 +3738,7 @@ export const KidsHifzSection: React.FC = () => {
                         type="button"
                         onClick={handleSendRecordedSubmission}
                         disabled={isSendingSubmission}
-                        className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs flex items-center gap-2 cursor-pointer"
+                        className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs flex items-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
                         <Send className="w-4 h-4" />
                         <span>
@@ -3467,7 +3754,7 @@ export const KidsHifzSection: React.FC = () => {
                           setJoinChildNameInput(activeProfile.name);
                           setIsJoinCircleModalOpen(true);
                         }}
-                        className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white/10 dark:bg-slate-900 hover:bg-white/20 dark:hover:bg-slate-800 border border-[#648CD4]/45 text-[#F6EFDD] font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                        className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white/10 dark:bg-slate-900 hover:bg-white/20 dark:hover:bg-slate-800 border border-[#648CD4]/45 text-[#F6EFDD] font-bold text-xs flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
                         <Link2 className="w-3.5 h-3.5 text-[#D9B45A]" />
                         <span>{t('ربط بحلقة لإرسال التسميع', 'Link Circle to Send')}</span>
@@ -3541,7 +3828,7 @@ export const KidsHifzSection: React.FC = () => {
                           latestSub.supervisorAudioDataUrl!
                         )
                       }
-                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#D9B45A] text-[#1B1A17] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[44px] px-4 py-2 rounded-xl bg-[#D9B45A] text-[#1B1A17] text-xs font-bold flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       {isPlayingSupAudio ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                       <span>
@@ -3646,6 +3933,7 @@ export const KidsHifzSection: React.FC = () => {
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-in fade-in duration-150"
         >
           <form
+            ref={gateModalRef}
             onSubmit={handleSubmitGate}
             className="w-full max-w-sm rounded-2xl bg-[#FBF7EE] dark:bg-[#10161f] border border-[#D9B45A]/45 p-6 shadow-2xl space-y-4"
           >
@@ -3658,7 +3946,7 @@ export const KidsHifzSection: React.FC = () => {
                 type="button"
                 onClick={() => setIsGateModalOpen(false)}
                 aria-label={t('إغلاق', 'Close')}
-                className="min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center text-[#6B6251] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#F3E9D2] dark:hover:bg-slate-800 cursor-pointer"
+                className="min-w-[40px] min-h-[40px] rounded-lg flex items-center justify-center text-[#6B6251] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#F3E9D2] dark:hover:bg-slate-800 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -3686,7 +3974,7 @@ export const KidsHifzSection: React.FC = () => {
               }}
               placeholder={t('اكتب الناتج بالأرقام...', 'Enter the answer...')}
               aria-label={t('إجابة سؤال المشرف', 'Supervisor gate answer')}
-              className="w-full min-h-[46px] px-4 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/35 dark:border-slate-700 text-center text-base font-bold text-[#1B1A17] dark:text-[#F6EFDD] tabular-nums outline-none focus:border-[#D9B45A]"
+              className="w-full min-h-[46px] px-4 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/35 dark:border-slate-700 text-center text-base font-bold text-[#1B1A17] dark:text-[#F6EFDD] tabular-nums focus:border-[#D9B45A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             />
 
             {gateError && (
@@ -3697,13 +3985,13 @@ export const KidsHifzSection: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setIsGateModalOpen(false)}
-                className="flex-1 min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-[#D9B45A]/25 dark:border-slate-800 text-[#4B4539] dark:text-slate-300 text-xs font-bold cursor-pointer"
+                className="flex-1 min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-[#D9B45A]/25 dark:border-slate-800 text-[#4B4539] dark:text-slate-300 text-xs font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {t('إلغاء', 'Cancel')}
               </button>
               <button
                 type="submit"
-                className="flex-1 min-h-[44px] rounded-xl bg-[#D9B45A] hover:bg-[#c9a349] text-[#1B1A17] text-xs font-bold cursor-pointer"
+                className="flex-1 min-h-[44px] rounded-xl bg-[#D9B45A] hover:bg-[#c9a349] text-[#1B1A17] text-xs font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {t('دخول اللوحة', 'Unlock Panel')}
               </button>
@@ -3721,6 +4009,7 @@ export const KidsHifzSection: React.FC = () => {
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-in fade-in duration-150"
         >
           <form
+            ref={joinCircleModalRef}
             onSubmit={handleJoinCircleSubmit}
             className="w-full max-w-sm rounded-2xl bg-[#FBF7EE] dark:bg-[#10161f] border border-[#D9B45A]/45 p-6 shadow-2xl space-y-4"
           >
@@ -3733,7 +4022,7 @@ export const KidsHifzSection: React.FC = () => {
                 type="button"
                 onClick={() => setIsJoinCircleModalOpen(false)}
                 aria-label={t('إغلاق', 'Close')}
-                className="min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center text-[#6B6251] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#F3E9D2] dark:hover:bg-slate-800 cursor-pointer"
+                className="min-w-[40px] min-h-[40px] rounded-lg flex items-center justify-center text-[#6B6251] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#F3E9D2] dark:hover:bg-slate-800 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -3762,7 +4051,7 @@ export const KidsHifzSection: React.FC = () => {
                   setJoinError(null);
                 }}
                 placeholder={t('مثال: 482910', 'e.g. 482910')}
-                className="w-full min-h-[46px] px-4 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/35 dark:border-slate-700 text-center text-lg font-bold tracking-widest text-[#8A6418] dark:text-[#D9B45A] tabular-nums outline-none focus:border-[#D9B45A]"
+                className="w-full min-h-[46px] px-4 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/35 dark:border-slate-700 text-center text-lg font-bold tracking-widest text-[#8A6418] dark:text-[#D9B45A] tabular-nums focus:border-[#D9B45A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 dir="ltr"
               />
             </div>
@@ -3777,7 +4066,7 @@ export const KidsHifzSection: React.FC = () => {
                 value={joinChildNameInput}
                 onChange={(e) => setJoinChildNameInput(e.target.value)}
                 placeholder={t('اسم الطفل...', "Child's name...")}
-                className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/35 dark:border-slate-700 text-sm text-[#1B1A17] dark:text-[#F6EFDD] outline-none focus:border-[#D9B45A]"
+                className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-white dark:bg-slate-950 border border-[#D9B45A]/35 dark:border-slate-700 text-sm text-[#1B1A17] dark:text-[#F6EFDD] focus:border-[#D9B45A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               />
             </div>
 
@@ -3789,14 +4078,14 @@ export const KidsHifzSection: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setIsJoinCircleModalOpen(false)}
-                className="flex-1 min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-[#D9B45A]/25 dark:border-slate-800 text-[#4B4539] dark:text-slate-300 text-xs font-bold cursor-pointer"
+                className="flex-1 min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-[#D9B45A]/25 dark:border-slate-800 text-[#4B4539] dark:text-slate-300 text-xs font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {t('إلغاء', 'Cancel')}
               </button>
               <button
                 type="submit"
                 disabled={isJoiningCircle}
-                className="flex-1 min-h-[44px] rounded-xl bg-[#D9B45A] hover:bg-[#c9a349] disabled:opacity-50 text-[#1B1A17] text-xs font-bold cursor-pointer"
+                className="flex-1 min-h-[44px] rounded-xl bg-[#D9B45A] hover:bg-[#c9a349] disabled:opacity-50 text-[#1B1A17] text-xs font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {isJoiningCircle ? t('جارٍ الربط…', 'Linking…') : t('انضمام الآن', 'Join Now')}
               </button>

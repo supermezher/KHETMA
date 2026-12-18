@@ -25,6 +25,9 @@ import { KhatmaRing } from './khatma/KhatmaRing';
 import { PersonalKhatmaTracker } from './khatma/PersonalKhatmaTracker';
 import { loadPersonalKhatmaPlan, PERSONAL_KHATMA_EVENT } from '../utils/personalKhatma';
 import { AppLanguage, formatLocalizedDigits, getJuzLabel, useLanguage } from '../utils/i18n';
+import { useModalFocusTrap } from '../utils/phase3Helpers';
+import { formatKhatmaSummaryText } from '../utils/phase5Helpers';
+import { handleTabListKeyNavigation } from '../utils/phase9Helpers';
 import { useFirebaseAuth } from './FirebaseProvider';
 import {
   CloudKhatmaRoomSummary,
@@ -239,6 +242,8 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
   const [copiedLink, setCopiedLink] = useState(false);
   const [filter, setFilter] = useState<'all' | 'available' | 'claimed' | 'completed'>('all');
   const [layoutMode, setLayoutMode] = useState<'grid' | 'list'>('grid');
+  const subTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const filterTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   // Inline edit name (Admin only)
   const [editingJuz, setEditingJuz] = useState<number | null>(null);
@@ -277,6 +282,30 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
     message: '',
     whatsAppUrl: '',
   });
+
+  const claimDialogRef = useRef<HTMLDivElement | null>(null);
+  const confirmDialogRef = useRef<HTMLDivElement | null>(null);
+  const whatsAppDialogRef = useRef<HTMLDivElement | null>(null);
+  const dedicationDialogRef = useRef<HTMLDivElement | null>(null);
+  const adminUnlockDialogRef = useRef<HTMLDivElement | null>(null);
+  const createdAdminDialogRef = useRef<HTMLDivElement | null>(null);
+  const createRoomDialogRef = useRef<HTMLDivElement | null>(null);
+
+  useModalFocusTrap(claimModalJuz !== null, claimDialogRef, () => setClaimModalJuz(null));
+  useModalFocusTrap(confirmModalConfig.isOpen, confirmDialogRef, () =>
+    setConfirmModalConfig((prev) => ({ ...prev, isOpen: false }))
+  );
+  useModalFocusTrap(whatsAppModalConfig.isOpen, whatsAppDialogRef, () =>
+    setWhatsAppModalConfig((prev) => ({ ...prev, isOpen: false }))
+  );
+  useModalFocusTrap(isDedicationModalOpen, dedicationDialogRef, () =>
+    setIsDedicationModalOpen(false)
+  );
+  useModalFocusTrap(isAdminUnlockOpen, adminUnlockDialogRef, () => setIsAdminUnlockOpen(false));
+  useModalFocusTrap(Boolean(createdAdminInfo), createdAdminDialogRef, () =>
+    setCreatedAdminInfo(null)
+  );
+  useModalFocusTrap(isCreateRoomOpen, createRoomDialogRef, () => setIsCreateRoomOpen(false));
 
   const [toastMessage, setToastMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -375,30 +404,6 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
       cancelled = true;
     };
   }, [activeRoomId]);
-
-  // Close dialogs on Escape
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      if (claimModalJuz !== null) setClaimModalJuz(null);
-      if (confirmModalConfig.isOpen) setConfirmModalConfig((prev) => ({ ...prev, isOpen: false }));
-      if (isDedicationModalOpen) setIsDedicationModalOpen(false);
-      if (whatsAppModalConfig.isOpen) setWhatsAppModalConfig((prev) => ({ ...prev, isOpen: false }));
-      if (isAdminUnlockOpen) setIsAdminUnlockOpen(false);
-      if (isCreateRoomOpen) setIsCreateRoomOpen(false);
-      if (createdAdminInfo) setCreatedAdminInfo(null);
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [
-    claimModalJuz,
-    confirmModalConfig.isOpen,
-    isDedicationModalOpen,
-    whatsAppModalConfig.isOpen,
-    isAdminUnlockOpen,
-    isCreateRoomOpen,
-    createdAdminInfo,
-  ]);
 
   const generateInitialParts = (): PartClaim[] =>
     Array.from({ length: 30 }, (_, i) => {
@@ -992,6 +997,24 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
     }
   };
 
+  const handleCopyJuzSummary = async () => {
+    const summaryText = formatKhatmaSummaryText({
+      dedicationTitle: displayDedicationTitle,
+      parts,
+      shareUrl: getKhatmaShareUrl(),
+      lang,
+    });
+    const ok = await copyToClipboard(summaryText);
+    if (ok) {
+      showToast(
+        t(
+          'تم نسخ ملخص حالة الأجزاء الـ 30 للمشاركة',
+          'Copied formatted 30-Juz progress summary'
+        )
+      );
+    }
+  };
+
   const handleSaveDedication = async () => {
     const prevTitle = dedicationTitle;
     const prevCreator = creatorName;
@@ -1176,45 +1199,81 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
           aria-label={t('نوع الختمة', 'Khatma Type')}
           className="inline-flex items-center p-1 rounded-2xl bg-[#EFE6D1] dark:bg-[#10161f] border border-[#8A6418]/25 dark:border-slate-800"
         >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={khatmaSubTab === 'personal'}
-            onClick={() => setKhatmaSubTab('personal')}
-            className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
-              khatmaSubTab === 'personal'
-                ? 'bg-[#1f3a6e] text-white border border-[#D9B45A]/50'
-                : 'text-[#5C5549] hover:text-[#1B1A17] dark:text-slate-300 dark:hover:text-white border border-transparent'
-            }`}
-          >
-            <BookOpen className="w-4 h-4 text-[#D9B45A]" />
-            <span>{t('ختمتي الفردية', 'My Personal Khatma')}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={khatmaSubTab === 'collective'}
-            onClick={() => setKhatmaSubTab('collective')}
-            className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
-              khatmaSubTab === 'collective'
-                ? 'bg-[#1f3a6e] text-white border border-[#D9B45A]/50'
-                : 'text-[#5C5549] hover:text-[#1B1A17] dark:text-slate-300 dark:hover:text-white border border-transparent'
-            }`}
-          >
-            <Users className="w-4 h-4 text-[#1F3A6E] dark:text-[#648cd4]" />
-            <span>{t('الختمات الجماعية', 'Collective Khatmas')}</span>
-          </button>
+          {(
+            [
+              {
+                id: 'personal' as const,
+                label: t('ختمتي الفردية', 'My Personal Khatma'),
+                icon: <BookOpen className="w-4 h-4 text-[#D9B45A]" />,
+              },
+              {
+                id: 'collective' as const,
+                label: t('الختمات الجماعية', 'Collective Khatmas'),
+                icon: <Users className="w-4 h-4 text-[#1F3A6E] dark:text-[#648cd4]" />,
+              },
+            ]
+          ).map((subTabItem, idx) => {
+            const isSelected = khatmaSubTab === subTabItem.id;
+            return (
+              <button
+                key={subTabItem.id}
+                id={`khatma-subtab-${subTabItem.id}`}
+                ref={(el) => {
+                  subTabRefs.current[subTabItem.id] = el;
+                }}
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                aria-controls={`khatma-subpanel-${subTabItem.id}`}
+                tabIndex={isSelected ? 0 : -1}
+                onClick={() => setKhatmaSubTab(subTabItem.id)}
+                onKeyDown={(e) => {
+                  if (
+                    handleTabListKeyNavigation(
+                      idx,
+                      e.key,
+                      ['personal', 'collective'],
+                      !isEnglish,
+                      setKhatmaSubTab,
+                      subTabRefs.current
+                    )
+                  ) {
+                    e.preventDefault();
+                  }
+                }}
+                className={`min-h-[42px] px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                  isSelected
+                    ? 'bg-[#1f3a6e] text-white border border-[#D9B45A]/50'
+                    : 'text-[#5C5549] hover:text-[#1B1A17] dark:text-slate-300 dark:hover:text-white border border-transparent'
+                }`}
+              >
+                {subTabItem.icon}
+                <span>{subTabItem.label}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
       {khatmaSubTab === 'personal' ? (
-        <PersonalKhatmaTracker
-          onOpenPlanner={() => onOpenPersonalPlanner?.()}
-          onNavigateToJuz={onNavigateToJuz}
-          onNavigateToAyah={onNavigateToAyah}
-        />
+        <div
+          role="tabpanel"
+          id="khatma-subpanel-personal"
+          aria-labelledby="khatma-subtab-personal"
+        >
+          <PersonalKhatmaTracker
+            onOpenPlanner={() => onOpenPersonalPlanner?.()}
+            onNavigateToJuz={onNavigateToJuz}
+            onNavigateToAyah={onNavigateToAyah}
+          />
+        </div>
       ) : (
-        <>
+        <div
+          role="tabpanel"
+          id="khatma-subpanel-collective"
+          aria-labelledby="khatma-subtab-collective"
+          className="space-y-6"
+        >
       {/* Room Switcher & Create Unlisted Private Khatma */}
       <div className="p-3.5 rounded-2xl bg-[#FBF7EE] dark:bg-slate-900/90 border border-[#8A6418]/25 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2 flex-wrap">
@@ -1225,7 +1284,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
             aria-label={t('اختيار غرفة الختمة', 'Select Khatma room')}
             value={activeRoomId}
             onChange={(e) => handleSelectRoom(e.target.value)}
-            className="min-h-[40px] py-1.5 px-3 rounded-xl bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-700 text-xs font-semibold text-[#1B1A17] dark:text-[#e9e3d3] outline-none focus:border-[#8A6418] dark:focus:border-[#d9b45a] cursor-pointer"
+            className="min-h-[40px] py-1.5 px-3 rounded-xl bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-700 text-xs font-semibold text-[#1B1A17] dark:text-[#e9e3d3] outline-none focus:border-[#8A6418] dark:focus:border-[#d9b45a] cursor-pointer focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
           >
             {roomsList.map((r) => {
               const roomTitle =
@@ -1252,7 +1311,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
             setCreateRoomError(null);
             setIsCreateRoomOpen(true);
           }}
-          className="min-h-[40px] py-2 px-4 rounded-xl bg-[#1f3a6e] hover:bg-[#274888] text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+          className="min-h-[40px] py-2 px-4 rounded-xl bg-[#1f3a6e] hover:bg-[#274888] text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
         >
           <Plus className="w-3.5 h-3.5 text-[#D9B45A]" />
           <span>{t('إنشاء ختمة عائلية خاصة', 'Create Private Family Khatma')}</span>
@@ -1284,7 +1343,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                   type="button"
                   disabled={isCloudSavingRoom}
                   onClick={() => void handleSaveKhatmaRoomToCloud()}
-                  className="min-h-[36px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <CloudUpload className="w-3.5 h-3.5" />
                   <span>{isCloudSavingRoom ? t('جارٍ الحفظ...', 'Saving...') : t('حفظ في السحابة', 'Save to Cloud')}</span>
@@ -1292,7 +1351,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                 <button
                   type="button"
                   onClick={() => void signOutUser()}
-                  className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-[#8A6418]/25 dark:border-slate-700 text-xs font-semibold text-[#5C5549] dark:text-slate-300 cursor-pointer"
+                  className="min-h-[40px] px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-[#8A6418]/25 dark:border-slate-700 text-xs font-semibold text-[#5C5549] dark:text-slate-300 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   {t('خروج', 'Sign Out')}
                 </button>
@@ -1302,7 +1361,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                 type="button"
                 disabled={isCloudSigningIn}
                 onClick={() => void signInWithGoogle()}
-                className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <LogIn className="w-3.5 h-3.5 text-[#D9B45A]" />
                 <span>{isCloudSigningIn ? t('جارٍ الدخول...', 'Signing in...') : t('ربط حساب Google', 'Connect Google')}</span>
@@ -1322,7 +1381,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                 type="button"
                 disabled={restoringCloudRoomId === cr.roomId}
                 onClick={() => void handleOpenCloudKhatmaRoom(cr)}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer transition-colors disabled:opacity-60 ${
+                className={`min-h-[40px] px-3 py-1.5 rounded-lg text-[11px] font-semibold border cursor-pointer transition-colors disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   cr.roomId === activeRoomId
                     ? 'bg-[#1F3A6E] text-white border-[#D9B45A]'
                     : 'bg-white dark:bg-slate-900 border-[#8A6418]/25 dark:border-slate-700 text-[#1B1A17] dark:text-slate-200 hover:border-[#D9B45A]'
@@ -1347,7 +1406,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
             <button
               type="button"
               onClick={() => handleSelectRoom('public')}
-              className="py-1.5 px-3 rounded-lg bg-[#1F3A6E] text-white text-xs hover:bg-[#2E5499] cursor-pointer"
+              className="min-h-[40px] py-2 px-3 rounded-lg bg-[#1F3A6E] text-white text-xs hover:bg-[#2E5499] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               {t('العودة للختمة العامة', 'Back to Public Khatma')}
             </button>
@@ -1398,7 +1457,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                     setIsDedicationModalOpen(true);
                   }}
                   aria-label={t('تعديل نية الختمة', 'Edit Khatma dedication')}
-                  className="min-h-[36px] min-w-[36px] p-1.5 rounded-lg bg-[#EFE6D1] dark:bg-slate-800 hover:bg-[#E4D7BA] dark:hover:bg-slate-700 text-[#1B1A17] dark:text-slate-200 transition-colors cursor-pointer flex items-center justify-center"
+                  className="min-h-[40px] min-w-[40px] p-2 rounded-lg bg-[#EFE6D1] dark:bg-slate-800 hover:bg-[#E4D7BA] dark:hover:bg-slate-700 text-[#1B1A17] dark:text-slate-200 transition-colors cursor-pointer flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <Edit2 className="w-3.5 h-3.5" />
                 </button>
@@ -1428,7 +1487,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
             <button
               type="button"
               onClick={handleOpenWhatsAppBroadcastModal}
-              className="min-h-[40px] py-2 px-4 rounded-xl bg-[#1f3a6e] hover:bg-[#274888] text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              className="min-h-[40px] py-2 px-4 rounded-xl bg-[#1f3a6e] hover:bg-[#274888] text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               <MessageCircle className="w-4 h-4" />
               <span>{t('دعوة عبر واتساب', 'Invite on WhatsApp')}</span>
@@ -1437,7 +1496,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
             <button
               type="button"
               onClick={handleCopyLink}
-              className="min-h-[40px] py-2 px-4 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-900 dark:hover:bg-slate-800 border border-[#8A6418]/25 dark:border-slate-700 text-[#1B1A17] dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              className="min-h-[40px] py-2 px-4 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-900 dark:hover:bg-slate-800 border border-[#8A6418]/25 dark:border-slate-700 text-[#1B1A17] dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               {copiedLink ? <Check className="w-4 h-4 text-[#8A6418] dark:text-[#d9b45a]" /> : <Copy className="w-4 h-4" />}
               <span>{copiedLink ? t('تم النسخ', 'Copied') : t('نسخ رابط الغرفة', 'Copy Room Link')}</span>
@@ -1445,8 +1504,19 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
 
             <button
               type="button"
+              onClick={handleCopyJuzSummary}
+              className="min-h-[40px] py-2 px-3.5 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-900 dark:hover:bg-slate-800 border border-[#8A6418]/25 dark:border-slate-700 text-[#1B1A17] dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+              title={t('نسخ ملخص حالة جميع الأجزاء للمجموعة', 'Copy full 30-Juz status report')}
+            >
+              <BookOpen className="w-4 h-4 text-[#8A6418] dark:text-[#d9b45a]" />
+              <span>{t('ملخص الأجزاء', 'Juz Report')}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleOpenAdminToggle}
-              className={`min-h-[40px] py-2 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition-colors cursor-pointer whitespace-nowrap ${
+              aria-pressed={isAdminMode}
+              className={`min-h-[40px] py-2 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                 isAdminMode
                   ? 'bg-[#d9b45a] text-[#1b1a17] border-[#d9b45a]'
                   : 'bg-[#EFE6D1] dark:bg-slate-950/70 border-[#8A6418]/25 dark:border-slate-700 text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
@@ -1463,14 +1533,14 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                   onClick={handleRotateAdminKey}
                   aria-label={t('تجديد مفتاح المشرف السري', 'Rotate secret admin key')}
                   title={t('تجديد الرابط السري للمشرف', 'Rotate secret admin link')}
-                  className="min-h-[40px] min-w-[40px] p-2 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-900 dark:hover:bg-slate-800 border border-[#8A6418]/35 dark:border-[#d9b45a]/40 text-[#8A6418] dark:text-[#d9b45a] transition-colors cursor-pointer flex items-center justify-center"
+                  className="min-h-[40px] min-w-[40px] p-2 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-900 dark:hover:bg-slate-800 border border-[#8A6418]/35 dark:border-[#d9b45a]/40 text-[#8A6418] dark:text-[#d9b45a] transition-colors cursor-pointer flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <Key className="w-4 h-4" />
                 </button>
                 <button
                   type="button"
                   onClick={() => handleOpenConfirmModal('reset-all')}
-                  className="min-h-[40px] py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/50 border border-rose-500/40 text-rose-700 dark:text-rose-200 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                  className="min-h-[40px] py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/50 border border-rose-500/40 text-rose-700 dark:text-rose-200 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>{t('إعادة ضبط', 'Reset')}</span>
@@ -1480,7 +1550,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                     type="button"
                     onClick={() => handleOpenConfirmModal('delete-room')}
                     aria-label={t('حذف الغرفة الخاصة', 'Delete private room')}
-                    className="min-h-[40px] min-w-[40px] p-2 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/60 border border-rose-500/40 text-rose-700 dark:text-rose-300 transition-colors cursor-pointer flex items-center justify-center"
+                    className="min-h-[40px] min-w-[40px] p-2 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/60 border border-rose-500/40 text-rose-700 dark:text-rose-300 transition-colors cursor-pointer flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -1564,41 +1634,73 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
 
       {/* Filter Tabs & Layout Mode Toggle */}
       <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div className="flex items-center gap-1 bg-[#EFE6D1] dark:bg-slate-900/90 p-1 rounded-2xl border border-[#8A6418]/20 dark:border-slate-800 overflow-x-auto max-w-full">
-          {[
-            { id: 'all', label: t('كافة الأجزاء (30)', 'All Parts (30)') },
-            {
-              id: 'available',
-              label: t(
-                `المتاحة (${30 - claimedCount})`,
-                `Available (${30 - claimedCount})`
-              ),
-            },
-            {
-              id: 'claimed',
-              label: t(
-                `قيد القراءة (${claimedCount - completedCount})`,
-                `Reading (${claimedCount - completedCount})`
-              ),
-            },
-            {
-              id: 'completed',
-              label: t(`المكتملة (${completedCount})`, `Completed (${completedCount})`),
-            },
-          ].map((tabItem) => (
-            <button
-              key={tabItem.id}
-              type="button"
-              onClick={() => setFilter(tabItem.id as typeof filter)}
-              className={`min-h-[38px] py-1.5 px-3 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                filter === tabItem.id
-                  ? 'bg-[#1f3a6e] text-white'
-                  : 'text-[#5C5549] hover:text-[#1B1A17] hover:bg-[#E4D7BA] dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800'
-              }`}
-            >
-              {tabItem.label}
-            </button>
-          ))}
+        <div
+          role="tablist"
+          aria-label={t('تصفية الأجزاء', 'Filter Khatma parts')}
+          className="flex items-center gap-1 bg-[#EFE6D1] dark:bg-slate-900/90 p-1 rounded-2xl border border-[#8A6418]/20 dark:border-slate-800 overflow-x-auto max-w-full"
+        >
+          {(
+            [
+              { id: 'all' as const, label: t('كافة الأجزاء (30)', 'All Parts (30)') },
+              {
+                id: 'available' as const,
+                label: t(
+                  `المتاحة (${30 - claimedCount})`,
+                  `Available (${30 - claimedCount})`
+                ),
+              },
+              {
+                id: 'claimed' as const,
+                label: t(
+                  `قيد القراءة (${claimedCount - completedCount})`,
+                  `Reading (${claimedCount - completedCount})`
+                ),
+              },
+              {
+                id: 'completed' as const,
+                label: t(`المكتملة (${completedCount})`, `Completed (${completedCount})`),
+              },
+            ]
+          ).map((tabItem, idx, arr) => {
+            const isSelected = filter === tabItem.id;
+            const orderedIds = arr.map((t) => t.id);
+            return (
+              <button
+                key={tabItem.id}
+                id={`khatma-filter-tab-${tabItem.id}`}
+                ref={(el) => {
+                  filterTabRefs.current[tabItem.id] = el;
+                }}
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                aria-controls="khatma-parts-tabpanel"
+                tabIndex={isSelected ? 0 : -1}
+                onClick={() => setFilter(tabItem.id)}
+                onKeyDown={(e) => {
+                  if (
+                    handleTabListKeyNavigation(
+                      idx,
+                      e.key,
+                      orderedIds,
+                      !isEnglish,
+                      setFilter,
+                      filterTabRefs.current
+                    )
+                  ) {
+                    e.preventDefault();
+                  }
+                }}
+                className={`min-h-[40px] py-1.5 px-3 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                  isSelected
+                    ? 'bg-[#1f3a6e] text-white'
+                    : 'text-[#5C5549] hover:text-[#1B1A17] hover:bg-[#E4D7BA] dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800'
+                }`}
+              >
+                {tabItem.label}
+              </button>
+            );
+          })}
         </div>
 
         {/* Grid vs List View Mode Toggle */}
@@ -1608,7 +1710,8 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
             onClick={() => setLayoutMode('grid')}
             title={t('عرض شبكي', 'Grid View')}
             aria-label={t('عرض شبكي للبطاقات', 'Grid view')}
-            className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+            aria-pressed={layoutMode === 'grid'}
+            className={`min-h-[40px] min-w-[40px] px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
               layoutMode === 'grid'
                 ? 'bg-[#1f3a6e] text-white'
                 : 'text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
@@ -1622,7 +1725,8 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
             onClick={() => setLayoutMode('list')}
             title={t('عرض قائمة مدمجة', 'Compact List View')}
             aria-label={t('عرض قائمة مدمجة للجوال', 'Compact list view')}
-            className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+            aria-pressed={layoutMode === 'list'}
+            className={`min-h-[40px] min-w-[40px] px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
               layoutMode === 'list'
                 ? 'bg-[#1f3a6e] text-white'
                 : 'text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white'
@@ -1635,6 +1739,11 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
       </div>
 
       {/* 30 Juz Render: List Mode vs Optimized Grid Mode */}
+      <div
+        role="tabpanel"
+        id="khatma-parts-tabpanel"
+        aria-labelledby={`khatma-filter-tab-${filter}`}
+      >
       {layoutMode === 'list' ? (
         <div className="rounded-2xl bg-[#FBF7EE] dark:bg-slate-900/90 border border-[#8A6418]/25 dark:border-slate-800 overflow-hidden shadow-sm divide-y divide-[#8A6418]/15 dark:divide-slate-800">
           {filteredParts.map((part) => {
@@ -1696,7 +1805,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                         setClaimModalJuz(part.juzNumber);
                         setClaimNameInput('');
                       }}
-                      className="min-h-[36px] py-1.5 px-3.5 rounded-xl bg-[#1f3a6e] hover:bg-[#274888] text-white font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                      className="min-h-[40px] py-2 px-3.5 rounded-xl bg-[#1f3a6e] hover:bg-[#274888] text-white font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       <span>{t('احجز الجزء', 'Claim')}</span>
@@ -1707,7 +1816,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                         type="button"
                         onClick={() => handleToggleComplete(part.juzNumber)}
                         disabled={!canManageThisPart}
-                        className={`min-h-[36px] py-1.5 px-3 rounded-xl font-semibold text-xs flex items-center gap-1.5 transition-colors ${
+                        className={`min-h-[40px] py-2 px-3 rounded-xl font-semibold text-xs flex items-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                           !canManageThisPart
                             ? 'bg-[#EFE6D1] dark:bg-slate-800/60 text-[#5C5549] dark:text-slate-400 cursor-not-allowed'
                             : isDone
@@ -1724,7 +1833,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                           type="button"
                           onClick={() => handleOpenConfirmModal('withdraw', part.juzNumber)}
                           aria-label={t('اعتذار عن الجزء', 'Withdraw from Juz')}
-                          className="min-h-[36px] min-w-[36px] p-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/60 border border-rose-400/40 text-rose-700 dark:text-rose-300 flex items-center justify-center transition-colors cursor-pointer"
+                          className="min-h-[40px] min-w-[40px] p-2 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/60 border border-rose-400/40 text-rose-700 dark:text-rose-300 flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                         >
                           <UserMinus className="w-3.5 h-3.5" />
                         </button>
@@ -1738,7 +1847,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                       onClick={() => onNavigateToJuz(part.juzNumber)}
                       aria-label={t('فتح الجزء في المصحف', "Open Juz in Mus'haf")}
                       title={t("فتح الجزء في المصحف الشريف", "Open Juz in Mus'haf")}
-                      className="min-h-[36px] min-w-[36px] p-1.5 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-800 dark:hover:bg-slate-700 text-[#1B1A17] dark:text-slate-200 flex items-center justify-center transition-colors cursor-pointer"
+                      className="min-h-[40px] min-w-[40px] p-2 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-800 dark:hover:bg-slate-700 text-[#1B1A17] dark:text-slate-200 flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       <BookOpen className="w-3.5 h-3.5" />
                     </button>
@@ -1808,14 +1917,14 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') handleSaveEditName(part.juzNumber);
                         }}
-                        className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-950 border border-[#8A6418] dark:border-[#d9b45a] rounded-lg text-xs text-[#1B1A17] dark:text-white outline-none"
+                        className="w-full min-h-[40px] px-2.5 py-1.5 bg-white dark:bg-slate-950 border border-[#8A6418] dark:border-[#d9b45a] rounded-lg text-xs text-[#1B1A17] dark:text-white outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                         autoFocus
                       />
                       <button
                         type="button"
                         aria-label={t('حفظ اسم القارئ', 'Save reader name')}
                         onClick={() => handleSaveEditName(part.juzNumber)}
-                        className="min-h-[34px] min-w-[34px] p-1.5 bg-[#1f3a6e] hover:bg-[#274888] text-white rounded-lg flex items-center justify-center cursor-pointer"
+                        className="min-h-[40px] min-w-[40px] p-2 bg-[#1f3a6e] hover:bg-[#274888] text-white rounded-lg flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
                         <Check className="w-3.5 h-3.5" />
                       </button>
@@ -1840,7 +1949,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                             setEditingNameInput(part.claimedBy || '');
                           }}
                           aria-label={t('تعديل اسم القارئ', 'Edit reader name')}
-                          className="min-h-[32px] min-w-[32px] p-1 text-[#5C5549] dark:text-slate-400 hover:text-[#8A6418] dark:hover:text-[#d9b45a] flex items-center justify-center cursor-pointer"
+                          className="min-h-[40px] min-w-[40px] p-2 text-[#5C5549] dark:text-slate-400 hover:text-[#8A6418] dark:hover:text-[#d9b45a] flex items-center justify-center cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                         >
                           <Edit2 className="w-3.5 h-3.5" />
                         </button>
@@ -1862,7 +1971,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                       setClaimModalJuz(part.juzNumber);
                       setClaimNameInput('');
                     }}
-                    className="flex-1 min-h-[40px] py-2 px-3 rounded-xl bg-[#1f3a6e] hover:bg-[#274888] text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    className="flex-1 min-h-[40px] py-2 px-3 rounded-xl bg-[#1f3a6e] hover:bg-[#274888] text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>{t('احجز هذا الجزء', 'Claim This Juz')}</span>
@@ -1881,7 +1990,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                               'Only available to the claimer (same browser) or admin'
                             )
                       }
-                      className={`flex-1 min-h-[40px] py-2 px-3 rounded-xl font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors ${
+                      className={`flex-1 min-h-[40px] py-2 px-3 rounded-xl font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                         !canManageThisPart
                           ? 'bg-[#EFE6D1] dark:bg-slate-800/60 text-[#5C5549] dark:text-slate-400 cursor-not-allowed'
                           : isDone
@@ -1905,7 +2014,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                             ? t('إخلاء الجزء (المشرف)', 'Release Juz (Admin)')
                             : t('الاعتذار والانسحاب', 'Release Reservation')
                         }
-                        className="min-h-[40px] min-w-[40px] p-2 rounded-xl bg-[#EFE6D1] dark:bg-slate-950 border border-[#8A6418]/20 dark:border-slate-800 text-[#5C5549] dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-500/40 transition-colors flex items-center justify-center cursor-pointer"
+                        className="min-h-[40px] min-w-[40px] p-2 rounded-xl bg-[#EFE6D1] dark:bg-slate-950 border border-[#8A6418]/20 dark:border-slate-800 text-[#5C5549] dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-500/40 transition-colors flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
                         {isAdminMode ? <X className="w-4 h-4" /> : <UserMinus className="w-4 h-4" />}
                       </button>
@@ -1918,7 +2027,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                         `تذكير قارئ الجزء ${part.juzNumber} عبر واتساب`,
                         `Remind Juz ${part.juzNumber} reader on WhatsApp`
                       )}
-                      className="min-h-[40px] min-w-[40px] p-2 rounded-xl bg-[#EFE6D1] dark:bg-slate-950 border border-[#8A6418]/20 dark:border-slate-800 text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white hover:border-[#8A6418]/45 dark:hover:border-slate-600 transition-colors flex items-center justify-center cursor-pointer"
+                      className="min-h-[40px] min-w-[40px] p-2 rounded-xl bg-[#EFE6D1] dark:bg-slate-950 border border-[#8A6418]/20 dark:border-slate-800 text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white hover:border-[#8A6418]/45 dark:hover:border-slate-600 transition-colors flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       <MessageCircle className="w-4 h-4" />
                     </button>
@@ -1933,7 +2042,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                       `قراءة الجزء ${part.juzNumber} في المصحف`,
                       `Read Juz ${part.juzNumber} in the Mus'haf`
                     )}
-                    className="min-h-[40px] min-w-[40px] p-2 rounded-xl bg-[#EFE6D1] dark:bg-slate-950 border border-[#8A6418]/20 dark:border-slate-800 text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white hover:border-[#8A6418]/45 dark:hover:border-slate-600 transition-colors flex items-center justify-center cursor-pointer"
+                    className="min-h-[40px] min-w-[40px] p-2 rounded-xl bg-[#EFE6D1] dark:bg-slate-950 border border-[#8A6418]/20 dark:border-slate-800 text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white hover:border-[#8A6418]/45 dark:hover:border-slate-600 transition-colors flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     <BookOpen className="w-4 h-4" />
                   </button>
@@ -1944,11 +2053,12 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
         })}
       </div>
       )}
+      </div>
 
       {/* Claim Modal */}
       {claimModalJuz !== null && (
         <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
-          <div className="relative w-full max-w-md bg-[#FBF7EE] dark:bg-slate-900 border border-[#8A6418]/30 dark:border-slate-800 rounded-2xl shadow-2xl p-5 sm:p-6 space-y-4">
+          <div ref={claimDialogRef} className="relative w-full max-w-md bg-[#FBF7EE] dark:bg-slate-900 border border-[#8A6418]/30 dark:border-slate-800 rounded-2xl shadow-2xl p-5 sm:p-6 space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-[#8A6418]/15 dark:border-slate-800">
               <div className="flex items-center gap-2 text-[#8A6418] dark:text-[#d9b45a] font-bold">
                 <BookOpen className="w-4 h-4" />
@@ -1960,7 +2070,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                 type="button"
                 aria-label={t('إغلاق', 'Close')}
                 onClick={() => setClaimModalJuz(null)}
-                className="min-h-[36px] min-w-[36px] p-1 text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white rounded-lg hover:bg-[#EFE6D1] dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+                className="min-h-[40px] min-w-[40px] p-2 text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white rounded-lg hover:bg-[#EFE6D1] dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1985,7 +2095,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                   if (e.key === 'Enter') handleConfirmClaim();
                 }}
                 placeholder={t('مثال: محمد، أم أحمد، فاعل خير...', 'e.g. Muhammad, Umm Ahmad, Well-Wisher...')}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 focus:border-[#8A6418] dark:focus:border-[#d9b45a] text-sm text-[#1B1A17] dark:text-white outline-none"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 focus:border-[#8A6418] dark:focus:border-[#d9b45a] text-sm text-[#1B1A17] dark:text-white outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 autoFocus
               />
             </div>
@@ -1994,14 +2104,14 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
               <button
                 type="button"
                 onClick={() => setClaimModalJuz(null)}
-                className="min-h-[40px] py-2 px-4 rounded-xl text-xs text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white cursor-pointer"
+                className="min-h-[40px] py-2 px-4 rounded-xl text-xs text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {t('إلغاء', 'Cancel')}
               </button>
               <button
                 type="button"
                 onClick={handleConfirmClaim}
-                className="min-h-[40px] py-2 px-5 rounded-xl bg-[#1f3a6e] hover:bg-[#274888] text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[40px] py-2 px-5 rounded-xl bg-[#1f3a6e] hover:bg-[#274888] text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <Check className="w-4 h-4" />
                 <span>{t('تأكيد الحجز', 'Confirm Reservation')}</span>
@@ -2014,7 +2124,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
       {/* Confirmation Modal */}
       {confirmModalConfig.isOpen && (
         <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
-          <div className="relative w-full max-w-md bg-[#FBF7EE] dark:bg-slate-900 border border-[#8A6418]/30 dark:border-slate-800 rounded-2xl shadow-2xl p-5 sm:p-6 space-y-4">
+          <div ref={confirmDialogRef} className="relative w-full max-w-md bg-[#FBF7EE] dark:bg-slate-900 border border-[#8A6418]/30 dark:border-slate-800 rounded-2xl shadow-2xl p-5 sm:p-6 space-y-4">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center text-rose-600 dark:text-rose-400 shrink-0">
                 <AlertTriangle className="w-5 h-5" />
@@ -2033,14 +2143,14 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
               <button
                 type="button"
                 onClick={() => setConfirmModalConfig((prev) => ({ ...prev, isOpen: false }))}
-                className="min-h-[40px] py-2 px-4 rounded-xl text-xs text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white cursor-pointer"
+                className="min-h-[40px] py-2 px-4 rounded-xl text-xs text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {t('تراجع', 'Cancel')}
               </button>
               <button
                 type="button"
                 onClick={handleExecuteConfirm}
-                className="min-h-[40px] py-2 px-5 rounded-xl bg-rose-700 hover:bg-rose-600 text-white font-semibold text-xs cursor-pointer"
+                className="min-h-[40px] py-2 px-5 rounded-xl bg-rose-700 hover:bg-rose-600 text-white font-semibold text-xs cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {t('تأكيد الإجراء', 'Confirm')}
               </button>
@@ -2052,7 +2162,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
       {/* WhatsApp Share Modal */}
       {whatsAppModalConfig.isOpen && (
         <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
-          <div className="relative w-full max-w-lg bg-[#FBF7EE] dark:bg-slate-900 border border-[#8A6418]/30 dark:border-slate-700 rounded-2xl shadow-2xl p-5 sm:p-6 space-y-4">
+          <div ref={whatsAppDialogRef} className="relative w-full max-w-lg bg-[#FBF7EE] dark:bg-slate-900 border border-[#8A6418]/30 dark:border-slate-700 rounded-2xl shadow-2xl p-5 sm:p-6 space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-[#8A6418]/15 dark:border-slate-800">
               <div className="flex items-center gap-2 text-[#8A6418] dark:text-[#d9b45a] font-bold">
                 <MessageCircle className="w-5 h-5" />
@@ -2062,7 +2172,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                 type="button"
                 aria-label={t('إغلاق', 'Close')}
                 onClick={() => setWhatsAppModalConfig((prev) => ({ ...prev, isOpen: false }))}
-                className="min-h-[36px] min-w-[36px] p-1 text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white rounded-lg hover:bg-[#EFE6D1] dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+                className="min-h-[40px] min-w-[40px] p-2 text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white rounded-lg hover:bg-[#EFE6D1] dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2077,7 +2187,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                   copyToClipboard(whatsAppModalConfig.message);
                   showToast(t('تم نسخ نص الرسالة', 'Message copied'));
                 }}
-                className="min-h-[40px] py-2 px-3 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-800 dark:hover:bg-slate-700 text-[#1B1A17] dark:text-slate-200 text-xs flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[40px] py-2 px-3 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-800 dark:hover:bg-slate-700 text-[#1B1A17] dark:text-slate-200 text-xs flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <Copy className="w-3.5 h-3.5" />
                 <span>{t('نسخ النص', 'Copy Text')}</span>
@@ -2087,7 +2197,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                 target="_blank"
                 rel="noopener noreferrer"
                 onClick={() => setWhatsAppModalConfig((prev) => ({ ...prev, isOpen: false }))}
-                className="min-h-[40px] py-2 px-5 rounded-xl bg-[#1f3a6e] hover:bg-[#274888] text-white font-semibold text-xs flex items-center gap-2"
+                className="min-h-[40px] py-2 px-5 rounded-xl bg-[#1f3a6e] hover:bg-[#274888] text-white font-semibold text-xs flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <ExternalLink className="w-4 h-4" />
                 <span>{t('فتح واتساب', 'Open WhatsApp')}</span>
@@ -2100,7 +2210,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
       {/* Edit Dedication Modal */}
       {isDedicationModalOpen && (
         <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
-          <div className="relative w-full max-w-md bg-[#FBF7EE] dark:bg-slate-900 border border-[#8A6418]/30 dark:border-slate-800 rounded-2xl shadow-2xl p-5 sm:p-6 space-y-4">
+          <div ref={dedicationDialogRef} className="relative w-full max-w-md bg-[#FBF7EE] dark:bg-slate-900 border border-[#8A6418]/30 dark:border-slate-800 rounded-2xl shadow-2xl p-5 sm:p-6 space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-[#8A6418]/15 dark:border-slate-800">
               <h3 className="text-base font-bold text-[#1B1A17] dark:text-white">
                 {t('تعديل نية الختمة', 'Edit Khatma Dedication')}
@@ -2109,7 +2219,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                 type="button"
                 aria-label={t('إغلاق', 'Close')}
                 onClick={() => setIsDedicationModalOpen(false)}
-                className="min-h-[36px] min-w-[36px] p-1 text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white rounded-lg hover:bg-[#EFE6D1] dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+                className="min-h-[40px] min-w-[40px] p-2 text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white rounded-lg hover:bg-[#EFE6D1] dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2123,7 +2233,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                   type="text"
                   value={tempTitleInput}
                   onChange={(e) => setTempTitleInput(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 focus:border-[#8A6418] dark:focus:border-[#d9b45a] text-sm text-[#1B1A17] dark:text-white outline-none"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 focus:border-[#8A6418] dark:focus:border-[#d9b45a] text-sm text-[#1B1A17] dark:text-white outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 />
               </div>
               <div>
@@ -2134,7 +2244,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                   type="text"
                   value={tempCreatorInput}
                   onChange={(e) => setTempCreatorInput(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 focus:border-[#8A6418] dark:focus:border-[#d9b45a] text-sm text-[#1B1A17] dark:text-white outline-none"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 focus:border-[#8A6418] dark:focus:border-[#d9b45a] text-sm text-[#1B1A17] dark:text-white outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 />
               </div>
               <div>
@@ -2147,7 +2257,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                   max={365}
                   value={tempDeadlineInput}
                   onChange={(e) => setTempDeadlineInput(Number(e.target.value))}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 focus:border-[#8A6418] dark:focus:border-[#d9b45a] text-sm text-[#1B1A17] dark:text-white outline-none font-mono"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 focus:border-[#8A6418] dark:focus:border-[#d9b45a] text-sm text-[#1B1A17] dark:text-white outline-none font-mono focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 />
               </div>
             </div>
@@ -2155,14 +2265,14 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
               <button
                 type="button"
                 onClick={() => setIsDedicationModalOpen(false)}
-                className="min-h-[40px] py-2 px-4 rounded-xl text-xs text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white cursor-pointer"
+                className="min-h-[40px] py-2 px-4 rounded-xl text-xs text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {t('إلغاء', 'Cancel')}
               </button>
               <button
                 type="button"
                 onClick={handleSaveDedication}
-                className="min-h-[40px] py-2 px-5 rounded-xl bg-[#1f3a6e] hover:bg-[#274888] text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[40px] py-2 px-5 rounded-xl bg-[#1f3a6e] hover:bg-[#274888] text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <Check className="w-4 h-4" />
                 <span>{t('حفظ التعديلات', 'Save Changes')}</span>
@@ -2175,7 +2285,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
       {/* Secret Admin Key Unlock Modal (Replaces insecure PIN 1234 prompt) */}
       {isAdminUnlockOpen && (
         <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
-          <div className="relative w-full max-w-md bg-[#FBF7EE] dark:bg-slate-900 border border-[#8A6418]/40 dark:border-[#d9b45a]/40 rounded-2xl shadow-2xl p-5 sm:p-6 space-y-4">
+          <div ref={adminUnlockDialogRef} className="relative w-full max-w-md bg-[#FBF7EE] dark:bg-slate-900 border border-[#8A6418]/40 dark:border-[#d9b45a]/40 rounded-2xl shadow-2xl p-5 sm:p-6 space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-[#8A6418]/15 dark:border-slate-800">
               <div className="flex items-center gap-2 text-[#8A6418] dark:text-[#d9b45a] font-bold">
                 <ShieldCheck className="w-5 h-5" />
@@ -2187,7 +2297,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                 type="button"
                 aria-label={t('إغلاق', 'Close')}
                 onClick={() => setIsAdminUnlockOpen(false)}
-                className="min-h-[36px] min-w-[36px] p-1 text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white rounded-lg hover:bg-[#EFE6D1] dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+                className="min-h-[40px] min-w-[40px] p-2 text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white rounded-lg hover:bg-[#EFE6D1] dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2223,7 +2333,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                   if (e.key === 'Enter') handleVerifyAdminKey();
                 }}
                 placeholder={t('ألصق المفتاح أو الرابط السري هنا...', 'Paste secret key or admin URL here...')}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 focus:border-[#8A6418] dark:focus:border-[#d9b45a] text-sm text-[#1B1A17] dark:text-white outline-none font-mono"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 focus:border-[#8A6418] dark:focus:border-[#d9b45a] text-sm text-[#1B1A17] dark:text-white outline-none font-mono focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 autoFocus
               />
             </div>
@@ -2232,14 +2342,14 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
               <button
                 type="button"
                 onClick={() => setIsAdminUnlockOpen(false)}
-                className="min-h-[40px] py-2 px-4 rounded-xl text-xs text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white cursor-pointer"
+                className="min-h-[40px] py-2 px-4 rounded-xl text-xs text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {t('إلغاء', 'Cancel')}
               </button>
               <button
                 type="button"
                 onClick={handleVerifyAdminKey}
-                className="min-h-[40px] py-2 px-5 rounded-xl bg-[#d9b45a] hover:bg-[#e3c270] text-[#1b1a17] font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[40px] py-2 px-5 rounded-xl bg-[#d9b45a] hover:bg-[#e3c270] text-[#1b1a17] font-bold text-xs flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <Check className="w-4 h-4" />
                 <span>{t('تفعيل صلاحية المشرف', 'Enable Admin Mode')}</span>
@@ -2252,7 +2362,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
       {/* Secret Supervisor Link Created / Rotated Notice Modal */}
       {createdAdminInfo && (
         <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
-          <div className="relative w-full max-w-lg bg-[#FBF7EE] dark:bg-slate-900 border border-[#8A6418]/45 dark:border-[#d9b45a]/50 rounded-2xl shadow-2xl p-5 sm:p-6 space-y-4">
+          <div ref={createdAdminDialogRef} className="relative w-full max-w-lg bg-[#FBF7EE] dark:bg-slate-900 border border-[#8A6418]/45 dark:border-[#d9b45a]/50 rounded-2xl shadow-2xl p-5 sm:p-6 space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-[#8A6418]/15 dark:border-slate-800">
               <div className="flex items-center gap-2 text-[#8A6418] dark:text-[#d9b45a] font-bold">
                 <Key className="w-5 h-5" />
@@ -2264,7 +2374,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                 type="button"
                 aria-label={t('إغلاق', 'Close')}
                 onClick={() => setCreatedAdminInfo(null)}
-                className="min-h-[36px] min-w-[36px] p-1 text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white rounded-lg hover:bg-[#EFE6D1] dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+                className="min-h-[40px] min-w-[40px] p-2 text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white rounded-lg hover:bg-[#EFE6D1] dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2289,7 +2399,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                   <button
                     type="button"
                     onClick={handleCopyLink}
-                    className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#1f3a6e] hover:bg-[#274888] text-white font-semibold cursor-pointer shrink-0"
+                    className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#1f3a6e] hover:bg-[#274888] text-white font-semibold cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     {t('نسخ', 'Copy')}
                   </button>
@@ -2312,7 +2422,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                       );
                       if (ok) showToast(t('تم نسخ رابط المشرف السري', 'Secret admin link copied'));
                     }}
-                    className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#d9b45a] hover:bg-[#e3c270] text-[#1b1a17] font-bold cursor-pointer shrink-0"
+                    className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#d9b45a] hover:bg-[#e3c270] text-[#1b1a17] font-bold cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     {t('نسخ السري', 'Copy Secret')}
                   </button>
@@ -2324,7 +2434,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
               <button
                 type="button"
                 onClick={() => setCreatedAdminInfo(null)}
-                className="min-h-[40px] py-2 px-5 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-800 dark:hover:bg-slate-700 text-[#1B1A17] dark:text-white text-xs font-semibold cursor-pointer"
+                className="min-h-[40px] py-2 px-5 rounded-xl bg-[#EFE6D1] hover:bg-[#E4D7BA] dark:bg-slate-800 dark:hover:bg-slate-700 text-[#1B1A17] dark:text-white text-xs font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {t('تم الحفظ والمتابعة', 'Saved & Continue')}
               </button>
@@ -2336,7 +2446,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
       {/* Create Unlisted Private Khatma Modal (No weak PIN input required — 128-bit link issued cleanly) */}
       {isCreateRoomOpen && (
         <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
-          <div className="relative w-full max-w-md bg-[#FBF7EE] dark:bg-slate-900 border border-[#8A6418]/30 dark:border-slate-700 rounded-2xl shadow-2xl p-5 sm:p-6 space-y-4">
+          <div ref={createRoomDialogRef} className="relative w-full max-w-md bg-[#FBF7EE] dark:bg-slate-900 border border-[#8A6418]/30 dark:border-slate-700 rounded-2xl shadow-2xl p-5 sm:p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-[#8A6418]/15 dark:border-slate-800 pb-3">
               <div className="flex items-center gap-2 text-[#8A6418] dark:text-[#d9b45a] font-bold text-sm">
                 <Users className="w-4 h-4" />
@@ -2346,7 +2456,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                 type="button"
                 aria-label={t('إغلاق', 'Close')}
                 onClick={() => setIsCreateRoomOpen(false)}
-                className="min-h-[36px] min-w-[36px] p-1 rounded-lg text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+                className="min-h-[40px] min-w-[40px] p-2 rounded-lg text-[#5C5549] dark:text-slate-400 hover:text-[#1B1A17] dark:hover:text-white hover:bg-[#EFE6D1] dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2376,7 +2486,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                   value={newRoomTitle}
                   onChange={(e) => setNewRoomTitle(e.target.value)}
                   placeholder={t('مثال: ختمة عائلة آل فلان', 'e.g. Family Weekly Khatma')}
-                  className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 focus:border-[#8A6418] dark:focus:border-[#d9b45a] text-[#1B1A17] dark:text-white outline-none"
+                  className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 focus:border-[#8A6418] dark:focus:border-[#d9b45a] text-[#1B1A17] dark:text-white outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 />
               </div>
 
@@ -2390,7 +2500,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                     value={newRoomCreator}
                     onChange={(e) => setNewRoomCreator(e.target.value)}
                     placeholder={t('أبو عبد الله', 'Abu Abdullah')}
-                    className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 focus:border-[#8A6418] dark:focus:border-[#d9b45a] text-[#1B1A17] dark:text-white outline-none"
+                    className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 focus:border-[#8A6418] dark:focus:border-[#d9b45a] text-[#1B1A17] dark:text-white outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   />
                 </div>
                 <div>
@@ -2403,7 +2513,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                     max={365}
                     value={newRoomDays}
                     onChange={(e) => setNewRoomDays(Number(e.target.value))}
-                    className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 focus:border-[#8A6418] dark:focus:border-[#d9b45a] text-[#1B1A17] dark:text-white font-mono outline-none"
+                    className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 focus:border-[#8A6418] dark:focus:border-[#d9b45a] text-[#1B1A17] dark:text-white font-mono outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   />
                 </div>
               </div>
@@ -2418,7 +2528,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                   value={newRoomSlug}
                   onChange={(e) => setNewRoomSlug(e.target.value)}
                   placeholder={t('يترك فارغاً لتوليد رابط عشوائي سري (موصى به)', 'Leave blank for a random secret slug (recommended)')}
-                  className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 focus:border-[#8A6418] dark:focus:border-[#d9b45a] text-[#1B1A17] dark:text-white font-mono outline-none"
+                  className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-[#8A6418]/25 dark:border-slate-800 focus:border-[#8A6418] dark:focus:border-[#d9b45a] text-[#1B1A17] dark:text-white font-mono outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 />
               </div>
             </div>
@@ -2427,7 +2537,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
               <button
                 type="button"
                 onClick={() => setIsCreateRoomOpen(false)}
-                className="min-h-[40px] py-2 px-4 rounded-xl text-xs text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white cursor-pointer"
+                className="min-h-[40px] py-2 px-4 rounded-xl text-xs text-[#5C5549] dark:text-slate-300 hover:text-[#1B1A17] dark:hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {t('إلغاء', 'Cancel')}
               </button>
@@ -2435,7 +2545,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
                 type="button"
                 onClick={handleCreateRoom}
                 disabled={isCreatingRoom}
-                className="min-h-[40px] py-2 px-5 rounded-xl bg-[#1f3a6e] hover:bg-[#274888] disabled:opacity-60 text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[40px] py-2 px-5 rounded-xl bg-[#1f3a6e] hover:bg-[#274888] disabled:opacity-60 text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <Plus className="w-4 h-4" />
                 <span>
@@ -2448,7 +2558,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
           </div>
         </div>
       )}
-        </>
+        </div>
       )}
     </div>
   );

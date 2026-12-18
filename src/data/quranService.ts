@@ -57,6 +57,14 @@ export interface QuranSearchMatch {
   text: string;
 }
 
+export interface QuranWordMeaning {
+  position: number;
+  textUthmani: string;
+  meaningEn: string;
+  transliteration: string;
+  audioUrl?: string;
+}
+
 export interface TafsirEdition {
   id: string;
   name: string;
@@ -757,6 +765,44 @@ export async function getAyahTafsirByEdition(
   return text;
 }
 
+export async function getAyahWordMeanings(
+  surahNumber: number,
+  ayahNumber: number
+): Promise<QuranWordMeaning[]> {
+  const safeSurah = Math.min(114, Math.max(1, Math.floor(surahNumber)));
+  const safeAyah = Math.max(1, Math.floor(ayahNumber));
+  const cacheKey = `wbw:${safeSurah}:${safeAyah}`;
+
+  const cached = await idbGet<QuranWordMeaning[]>('tafsirs', cacheKey);
+  if (Array.isArray(cached) && cached.length > 0) {
+    return cached;
+  }
+
+  const res = await fetch(
+    `https://api.quran.com/api/v4/verses/by_key/${safeSurah}:${safeAyah}?language=en&words=true&word_fields=text_uthmani`
+  );
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  const json = await res.json();
+  const rawWords: any[] = Array.isArray(json?.verse?.words) ? json.verse.words : [];
+  const words: QuranWordMeaning[] = rawWords
+    .filter((w) => w?.char_type_name === 'word')
+    .map((w, idx) => ({
+      position: Number(w?.position || idx + 1),
+      textUthmani: String(w?.text_uthmani || w?.text || '').trim(),
+      meaningEn: String(w?.translation?.text || '').trim(),
+      transliteration: String(w?.transliteration?.text || '').trim(),
+      audioUrl: w?.audio_url ? `https://audio.qurancdn.com/${String(w.audio_url).replace(/^\/+/, '')}` : undefined,
+    }))
+    .filter((w) => w.textUthmani.length > 0);
+
+  if (words.length > 0) {
+    await idbSet('tafsirs', cacheKey, words);
+  }
+  return words;
+}
+
 /**
  * Normalizes Quran.com per-ayah `by_chapter` segment tuples into canonical
  * 1-based single-word `[wordPos, wordPos, startMs, endMs]` entries sorted by startMs.
@@ -949,6 +995,108 @@ export async function searchQuranAyahs(
   return results;
 }
 
+export interface OfflineStorageEstimate {
+  usageBytes: number;
+  quotaBytes: number;
+}
+
+export interface OfflineLibrarySummary {
+  surahsByRiwayah: Record<RiwayahId, number>;
+  cachedPagesCount: number;
+  cachedTafsirsCount: number;
+  storageEstimate: OfflineStorageEstimate | null;
+}
+
+export async function getOfflineStorageEstimate(): Promise<OfflineStorageEstimate | null> {
+  if (typeof navigator === 'undefined' || !navigator.storage?.estimate) {
+    return null;
+  }
+  try {
+    const est = await navigator.storage.estimate();
+    const usage = typeof est.usage === 'number' && Number.isFinite(est.usage) ? est.usage : 0;
+    const quota = typeof est.quota === 'number' && Number.isFinite(est.quota) ? est.quota : 0;
+    if (quota <= 0) return null;
+    return { usageBytes: usage, quotaBytes: quota };
+  } catch {
+    return null;
+  }
+}
+
+export async function getOfflineLibrarySummary(): Promise<OfflineLibrarySummary> {
+  const surahsByRiwayah: Record<RiwayahId, number> = {
+    hafs: Object.keys(BUNDLED_OFFLINE_SURAHS).length,
+    warsh: 0,
+    qalun: 0,
+    doori: 0,
+    shubah: 0,
+    soosi: 0,
+  };
+
+  try {
+    const cachedSurahs = await idbGetAllValues<SurahData>('surahs');
+    const seenByRiwayah: Record<RiwayahId, Set<number>> = {
+      hafs: new Set(Object.keys(BUNDLED_OFFLINE_SURAHS).map(Number)),
+      warsh: new Set(),
+      qalun: new Set(),
+      doori: new Set(),
+      shubah: new Set(),
+      soosi: new Set(),
+    };
+    for (const s of cachedSurahs) {
+      const rId = getRiwayahMeta(s?.riwayahId ?? 'hafs').id;
+      const num = s?.meta?.number;
+      if (num && Array.isArray(s.ayahs) && s.ayahs.length > 0) {
+        seenByRiwayah[rId].add(num);
+      }
+    }
+    (Object.keys(seenByRiwayah) as RiwayahId[]).forEach((rId) => {
+      surahsByRiwayah[rId] = seenByRiwayah[rId].size;
+    });
+  } catch {
+    // Keep defaults if IndexedDB unavailable
+  }
+
+  const [cachedPagesCount, cachedTafsirsCount, storageEstimate] = await Promise.all([
+    idbCount('pages').catch(() => 0),
+    idbCount('tafsirs').catch(() => 0),
+    getOfflineStorageEstimate(),
+  ]);
+
+  return {
+    surahsByRiwayah,
+    cachedPagesCount,
+    cachedTafsirsCount,
+    storageEstimate,
+  };
+}
+
+export async function getCachedSurahsPool(
+  riwayah: RiwayahId = DEFAULT_RIWAYAH_ID
+): Promise<SurahData[]> {
+  const safeRiwayah = getRiwayahMeta(riwayah).id;
+  const byNumber = new Map<number, SurahData>();
+
+  if (safeRiwayah === 'hafs') {
+    for (const bundled of Object.values(BUNDLED_OFFLINE_SURAHS)) {
+      byNumber.set(bundled.meta.number, { ...bundled, riwayahId: 'hafs' });
+    }
+  }
+
+  try {
+    const cachedSurahs = await idbGetAllValues<SurahData>('surahs');
+    for (const s of cachedSurahs) {
+      if ((s?.riwayahId ?? 'hafs') !== safeRiwayah) continue;
+      if (s?.meta?.number && Array.isArray(s.ayahs) && s.ayahs.length > 0) {
+        byNumber.set(s.meta.number, s);
+      }
+    }
+  } catch {
+    // Return bundled fallback if IDB unavailable
+  }
+
+  return Array.from(byNumber.values()).sort((a, b) => a.meta.number - b.meta.number);
+}
+
 export async function getOfflineCachedSurahsCount(
   riwayah: RiwayahId = DEFAULT_RIWAYAH_ID
 ): Promise<number> {
@@ -967,8 +1115,9 @@ export async function getOfflineCachedSurahsCount(
 
 export async function downloadFullQuranOffline(
   onProgress?: (progress: { completed: number; total: number; failed: number }) => void,
-  riwayah: RiwayahId = DEFAULT_RIWAYAH_ID
-): Promise<{ completed: number; total: number; failed: number }> {
+  riwayah: RiwayahId = DEFAULT_RIWAYAH_ID,
+  signal?: AbortSignal
+): Promise<{ completed: number; total: number; failed: number; aborted: boolean }> {
   const safeRiwayah = getRiwayahMeta(riwayah).id;
   const total = 114;
   let completed = 0;
@@ -980,6 +1129,7 @@ export async function downloadFullQuranOffline(
   let cursor = 0;
   async function worker() {
     while (cursor < surahNumbers.length) {
+      if (signal?.aborted) return;
       const surahNum = surahNumbers[cursor++];
       try {
         await getSurahData(surahNum, safeRiwayah);
@@ -992,5 +1142,5 @@ export async function downloadFullQuranOffline(
   }
 
   await Promise.all(Array.from({ length: concurrency }, () => worker()));
-  return { completed, total, failed };
+  return { completed, total, failed, aborted: Boolean(signal?.aborted) };
 }

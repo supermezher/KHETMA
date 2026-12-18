@@ -22,9 +22,13 @@ import {
   ChevronRight, ChevronLeft, RefreshCw, AlertCircle, Check, Share2, PenLine,
   Award, ChevronsDown, Sun, Moon, ShieldCheck, Calendar,
   Heart, Sprout, Compass, AlignJustify, LayoutGrid, Plus, Minus, Globe, Languages,
-  Highlighter, Type, Copy
+  Highlighter, Type, Copy, Keyboard, HardDriveDownload
 } from 'lucide-react';
 import { copyTextToClipboard, formatAyahClipboardText, orderMushafDialItems } from '../utils/phase2Helpers';
+import { resolveReaderShortcutAction, useModalFocusTrap } from '../utils/phase3Helpers';
+import { handleTabListKeyNavigation } from '../utils/phase9Helpers';
+import { QUICK_JUMP_TABS } from '../utils/phase11Helpers';
+import { ReaderShortcutsModal } from './ReaderShortcutsModal';
 import { APP_THEME_EVENT, AppTheme, LastReadingPosition, loadAppTheme, saveAppTheme } from '../utils/appTheme';
 import { Reciter, getReciterDisplayName } from '../data/reciters';
 import {
@@ -306,6 +310,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
   const [theme, setTheme] = useState<ReaderTheme>(() => getDefaultTheme());
   const [localChromeHidden, setLocalChromeHidden] = useState<boolean>(false);
   const [activeDockSheet, setActiveDockSheet] = useState<ActiveDockSheet>('none');
+  const [isShortcutsModalOpen, setIsShortcutsModalOpen] = useState<boolean>(false);
   const [quickJumpTab, setQuickJumpTab] = useState<'page' | 'juz'>('page');
   const [pinchSizePreview, setPinchSizePreview] = useState<number | null>(null);
   const [quickActionTarget, setQuickActionTarget] = useState<{
@@ -335,6 +340,17 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
       setLocalChromeHidden((prev) => !prev);
     }
   }, [onToggleFullScreen]);
+
+  const dockSheetDialogRef = useRef<HTMLDivElement | null>(null);
+  const quickActionDialogRef = useRef<HTMLDivElement | null>(null);
+  const quickJumpTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  useModalFocusTrap(activeDockSheet !== 'none', dockSheetDialogRef, () =>
+    setActiveDockSheet('none')
+  );
+  useModalFocusTrap(Boolean(quickActionTarget), quickActionDialogRef, () =>
+    setQuickActionTarget(null)
+  );
 
   // Close dock sheets automatically when entering immersive mode or when external audio sheet opens
   useEffect(() => {
@@ -453,6 +469,106 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
     setPageJumpNonce((n) => n + 1);
     setPageInputDraft(String(clamped));
   }, []);
+
+  // Global Mus'haf keyboard shortcuts (RTL/LTR-aware arrows, Space audio, F fullscreen, Escape overlays)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const activeEl = document.activeElement as HTMLElement | null;
+      const tagName = activeEl?.tagName?.toLowerCase();
+      const isFormFieldFocused = Boolean(
+        activeEl &&
+          (tagName === 'input' ||
+            tagName === 'textarea' ||
+            tagName === 'select' ||
+            activeEl.isContentEditable)
+      );
+      const hasExternalDialogOpen = Boolean(
+        document.querySelector('[role="dialog"][aria-modal="true"]')
+      );
+      const hasLocalOverlayOpen =
+        activeDockSheet !== 'none' || Boolean(quickActionTarget) || isAudioSheetOpen;
+
+      if (e.key === 'Escape' && isChromeHidden && !hasExternalDialogOpen && !hasLocalOverlayOpen) {
+        e.preventDefault();
+        toggleChromeHidden();
+        return;
+      }
+
+      const action = resolveReaderShortcutAction({
+        key: e.key,
+        ctrlKey: e.ctrlKey,
+        metaKey: e.metaKey,
+        altKey: e.altKey,
+        dir: dir === 'ltr' ? 'ltr' : 'rtl',
+        isFormFieldFocused,
+        hasExternalDialogOpen,
+        hasLocalOverlayOpen,
+      });
+
+      if (!action) return;
+      e.preventDefault();
+
+      if (action === 'close-overlay') {
+        setActiveDockSheet('none');
+        setQuickActionTarget(null);
+        return;
+      }
+
+      if (action === 'open-shortcuts') {
+        setIsShortcutsModalOpen(true);
+        return;
+      }
+
+      if (action === 'toggle-audio') {
+        onTogglePlayAudio?.();
+        return;
+      }
+
+      if (action === 'toggle-fullscreen') {
+        toggleChromeHidden();
+        return;
+      }
+
+      const delta = action === 'next' ? 1 : -1;
+      if (readerMode === 'page') {
+        const nextPage = Math.min(604, Math.max(1, mushafPageNumber + delta));
+        if (nextPage !== mushafPageNumber) {
+          jumpToMushafPage(nextPage);
+        }
+      } else if (surahData.ayahs.length > 0) {
+        const curIdx = surahData.ayahs.findIndex((a) => a.numberInSurah === activeAyahNumber);
+        const safeIdx = curIdx >= 0 ? curIdx : 0;
+        const targetIdx = Math.min(surahData.ayahs.length - 1, Math.max(0, safeIdx + delta));
+        const targetAyah = surahData.ayahs[targetIdx];
+        if (targetAyah && targetAyah.numberInSurah !== activeAyahNumber) {
+          onSelectAyah(targetAyah, surahData.meta.number, surahData.meta.name);
+          requestAnimationFrame(() => {
+            const el = ayahRefs.current[`${surahData.meta.number}:${targetAyah.numberInSurah}`];
+            el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          });
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    activeDockSheet,
+    quickActionTarget,
+    isAudioSheetOpen,
+    isChromeHidden,
+    dir,
+    onTogglePlayAudio,
+    toggleChromeHidden,
+    readerMode,
+    mushafPageNumber,
+    jumpToMushafPage,
+    surahData.ayahs,
+    surahData.meta.number,
+    surahData.meta.name,
+    activeAyahNumber,
+    onSelectAyah,
+  ]);
 
   const lastNavCoordRef = useRef<string>(`${surahData.meta.number}:${activeAyahNumber}`);
   const prevSurahForNavRef = useRef<number>(surahData.meta.number);
@@ -1191,39 +1307,6 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
 
     toggleChromeHidden();
   };
-
-  // Keyboard shortcuts: Escape closes popovers or exits immersive mode; Arrows flip Mushaf pages in RTL
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const isInputFocused =
-        target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName);
-
-      if (e.key === 'Escape') {
-        if (quickActionTarget) {
-          setQuickActionTarget(null);
-          return;
-        }
-        if (activeDockSheet !== 'none') {
-          setActiveDockSheet('none');
-          return;
-        }
-        if (isChromeHidden) {
-          toggleChromeHidden();
-          return;
-        }
-      }
-
-      if (isInputFocused || readerMode !== 'page') return;
-      if (e.key === 'ArrowLeft') {
-        handleStepMushafPage(1);
-      } else if (e.key === 'ArrowRight') {
-        handleStepMushafPage(-1);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [quickActionTarget, activeDockSheet, isChromeHidden, toggleChromeHidden, readerMode, handleStepMushafPage]);
 
   // Clear paused history when anchor, surah, or mode changes or auto-scroll restarts
   useEffect(() => {
@@ -2136,6 +2219,19 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
           : 'fixed inset-0 z-20 h-[100dvh] lg:static lg:inset-auto lg:h-auto lg:w-full'
       }`}
     >
+      {/* Screen-reader live announcement on page, surah, or active Ayah changes */}
+      <div className="sr-only" aria-live="polite" aria-atomic="true">
+        {readerMode === 'page'
+          ? t(
+              `سورة ${headerSurahName}، صفحة ${formatLocalizedDigits(mushafPageNumber, lang)}، الآية ${formatLocalizedDigits(activeAyahNumber, lang)}`,
+              `${resolveSurahTitle(headerSurahNumber, headerSurahName)}, Page ${mushafPageNumber}, Ayah ${activeAyahNumber}`
+            )
+          : t(
+              `سورة ${surahData.meta.name}، الآية ${formatLocalizedDigits(activeAyahNumber, lang)}`,
+              `${resolveSurahTitle(surahData.meta.number, surahData.meta.name)}, Ayah ${activeAyahNumber}`
+            )}
+      </div>
+
       {/* ===================== SLIM MUSHAF TOP HEADER (Fades & glides out in pure mode) ===================== */}
       <div
         className={`z-30 backdrop-blur-xl border-b transition-[opacity,transform] duration-200 will-change-transform ${glassHeaderClasses} ${
@@ -2154,7 +2250,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
             <button
               type="button"
               onClick={() => setActiveDockSheet((s) => (s === 'more' ? 'none' : 'more'))}
-              className="min-h-[32px] px-2 rounded-lg flex items-center gap-1 font-bold hover:bg-current/5 transition-colors cursor-pointer whitespace-nowrap"
+              className="min-h-[34px] px-2 rounded-lg flex items-center gap-1 font-bold hover:bg-current/5 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               aria-label={t('أقسام بيان', 'Bayan sections')}
             >
               <span className="w-5 h-5 rounded-md bg-[#1F3A6E] text-[#D9B45A] flex items-center justify-center font-kufi text-xs">
@@ -2167,7 +2263,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
               <button
                 type="button"
                 onClick={onOpenKhatmaPlanner}
-                className={`min-h-[30px] px-2 rounded-lg font-semibold flex items-center gap-1 tabular-nums whitespace-nowrap cursor-pointer ${
+                className={`min-h-[34px] px-2 rounded-lg font-semibold flex items-center gap-1 tabular-nums whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   wirdSummary.hasPlan && wirdSummary.isTodayComplete
                     ? 'text-emerald-600 dark:text-emerald-400'
                     : isLightPaper
@@ -2189,7 +2285,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveDockSheet('more')}
-                className={`min-h-[30px] px-2 rounded-lg font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                className={`min-h-[34px] px-2 rounded-lg font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   isLightPaper
                     ? 'bg-[#EFE6D1] border-[#8A6418]/35 text-[#8A6418]'
                     : 'bg-[#172235] border-[#D9B45A]/35 text-[#D9B45A]'
@@ -2207,7 +2303,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
               onClick={toggleLang}
               aria-label={t('Switch interface to English', 'التبديل إلى الواجهة العربية')}
               title={t('Switch to English', 'التبديل إلى العربية')}
-              className="min-h-[32px] px-2 flex items-center justify-center gap-1 rounded-lg hover:bg-current/5 font-bold cursor-pointer"
+              className="min-h-[34px] px-2 flex items-center justify-center gap-1 rounded-lg hover:bg-current/5 font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
             >
               <Languages className={`w-3.5 h-3.5 ${isLightPaper ? 'text-[#1F3A6E]' : 'text-[#D9B45A]'}`} />
               <span>{lang === 'ar' ? 'EN' : 'عربي'}</span>
@@ -2217,7 +2313,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                 type="button"
                 onClick={onOpenAyahSearch}
                 aria-label={t('بحث في آيات القرآن', 'Search Quran Ayahs')}
-                className="min-w-[34px] min-h-[32px] flex items-center justify-center rounded-lg hover:bg-current/5 cursor-pointer"
+                className="min-w-[36px] min-h-[34px] flex items-center justify-center rounded-lg hover:bg-current/5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <Search className="w-3.5 h-3.5" />
               </button>
@@ -2236,7 +2332,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                     ? t('التبديل إلى الوضع النهاري', 'Switch to light mode')
                     : t('التبديل إلى الوضع الليلي', 'Switch to dark mode')
                 }
-                className="min-h-[32px] px-2 flex items-center justify-center gap-1 rounded-lg hover:bg-current/5 font-bold cursor-pointer"
+                className="min-h-[34px] px-2 flex items-center justify-center gap-1 rounded-lg hover:bg-current/5 font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {appTheme === 'dark' ? (
                   <Sun className="w-3.5 h-3.5 text-[#D9B45A]" />
@@ -2255,7 +2351,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
           <button
             type="button"
             onClick={() => onOpenSurahPicker?.()}
-            className={`min-h-[36px] max-w-[36%] px-3 py-1 rounded-xl border font-kufi text-sm sm:text-base font-bold flex items-center gap-1.5 transition-colors cursor-pointer truncate ${
+            className={`min-h-[40px] max-w-[36%] px-3 py-1 rounded-xl border font-kufi text-sm sm:text-base font-bold flex items-center gap-1.5 transition-colors cursor-pointer truncate focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
               isLightPaper
                 ? 'bg-[#EFE6D1]/70 hover:bg-[#EFE6D1] border-[#8A6418]/35 text-[#1B1A17]'
                 : 'bg-[#172235]/80 hover:bg-[#1F3A6E]/55 border-[#D9B45A]/35 text-[#F6EFDD]'
@@ -2277,7 +2373,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                 disabled={mushafPageNumber <= 1}
                 aria-label={t('الصفحة السابقة', 'Previous page')}
                 title={t('الصفحة السابقة', 'Previous page')}
-                className="hidden sm:flex min-w-[32px] min-h-[32px] items-center justify-center rounded-lg hover:bg-current/5 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+                className="hidden sm:flex min-w-[40px] min-h-[40px] items-center justify-center rounded-lg hover:bg-current/5 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {dir === 'rtl' ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
               </button>
@@ -2289,7 +2385,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                 setQuickJumpTab('page');
                 setActiveDockSheet((s) => (s === 'quickjump' ? 'none' : 'quickjump'));
               }}
-              className={`min-h-[34px] px-3 py-1 rounded-xl font-bold text-sm sm:text-base tabular-nums transition-colors cursor-pointer flex items-center gap-1.5 ${
+              className={`min-h-[40px] px-3 py-1 rounded-xl font-bold text-sm sm:text-base tabular-nums transition-colors cursor-pointer flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                 isLightPaper
                   ? 'hover:bg-[#EFE6D1]/80 text-[#8A6418]'
                   : 'hover:bg-white/5 text-[#D9B45A]'
@@ -2310,7 +2406,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                 disabled={mushafPageNumber >= 604}
                 aria-label={t('الصفحة التالية', 'Next page')}
                 title={t('الصفحة التالية', 'Next page')}
-                className="hidden sm:flex min-w-[32px] min-h-[32px] items-center justify-center rounded-lg hover:bg-current/5 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+                className="hidden sm:flex min-w-[40px] min-h-[40px] items-center justify-center rounded-lg hover:bg-current/5 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {dir === 'rtl' ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
               </button>
@@ -2325,7 +2421,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                 setQuickJumpTab('juz');
                 setActiveDockSheet((s) => (s === 'quickjump' ? 'none' : 'quickjump'));
               }}
-              className={`min-h-[36px] px-3 py-1 rounded-xl border font-kufi text-xs sm:text-sm font-bold flex items-center gap-1 transition-colors cursor-pointer truncate ${
+              className={`min-h-[40px] px-3 py-1 rounded-xl border font-kufi text-xs sm:text-sm font-bold flex items-center gap-1 transition-colors cursor-pointer truncate focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                 isLightPaper
                   ? 'bg-[#EFE6D1]/70 hover:bg-[#EFE6D1] border-[#8A6418]/35 text-[#1B1A17]'
                   : 'bg-[#172235]/80 hover:bg-[#1F3A6E]/55 border-[#D9B45A]/35 text-[#F6EFDD]'
@@ -2339,7 +2435,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveDockSheet('more')}
-                className={`hidden lg:inline-flex min-h-[34px] px-2.5 py-1 rounded-xl border text-xs font-bold items-center gap-1 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                className={`hidden lg:inline-flex min-h-[40px] px-2.5 py-1 rounded-xl border text-xs font-bold items-center gap-1 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   isLightPaper
                     ? 'bg-[#EFE6D1]/80 hover:bg-[#EFE6D1] border-[#8A6418]/35 text-[#8A6418]'
                     : 'bg-[#172235]/80 hover:bg-[#1F3A6E]/55 border-[#D9B45A]/35 text-[#D9B45A]'
@@ -2350,13 +2446,23 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
               </button>
             )}
 
+            <button
+              type="button"
+              onClick={() => setIsShortcutsModalOpen(true)}
+              aria-label={t('دليل اختصارات القراءة والإيماءات', 'Reader shortcuts & gestures guide')}
+              title={t('اختصارات القراءة والإيماءات (?)', 'Reader shortcuts & gestures (?)')}
+              className="hidden lg:flex min-w-[40px] min-h-[40px] items-center justify-center rounded-xl hover:bg-current/5 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+            >
+              <Keyboard className="w-4 h-4 opacity-75" />
+            </button>
+
             {onToggleFullScreen && (
               <button
                 type="button"
                 onClick={toggleChromeHidden}
                 aria-label={t('القراءة الصافية بملء الشاشة', 'Distraction-free fullscreen reading')}
                 title={t('إخفاء القوائم للقراءة الصافية', 'Hide toolbars for pure reading')}
-                className="hidden lg:flex min-w-[36px] min-h-[36px] items-center justify-center rounded-xl hover:bg-current/5 transition-colors cursor-pointer shrink-0"
+                className="hidden lg:flex min-w-[40px] min-h-[40px] items-center justify-center rounded-xl hover:bg-current/5 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 {isChromeHidden ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4 opacity-75" />}
               </button>
@@ -2392,7 +2498,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                 lastProgrammaticScrollTopRef.current = top;
               }
             }}
-            className="min-h-[30px] py-0.5 px-2.5 rounded-full bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/50 text-[#F6EFDD] font-bold text-[10px] transition-all shadow-sm cursor-pointer whitespace-nowrap shrink-0"
+            className="min-h-[36px] py-0.5 px-2.5 rounded-full bg-[#1F3A6E] hover:bg-[#2E5499] border border-[#648CD4]/50 text-[#F6EFDD] font-bold text-[10px] transition-all shadow-sm cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
           >
             {t('استئناف', 'Resume')}
           </button>
@@ -2451,7 +2557,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                   <button
                     type="button"
                     onClick={() => setPageReloadTrigger((c) => c + 1)}
-                    className="py-2 px-4 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    className="min-h-[40px] py-2 px-4 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                     <span>{t('إعادة المحاولة', 'Try Again')}</span>
@@ -2603,7 +2709,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                           setFailedPreloadPage(null);
                           setPreloadRetryNonce((n) => n + 1);
                         }}
-                        className="py-1.5 px-3 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                        className="min-h-[40px] py-1.5 px-3 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] font-bold inline-flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
                         <span>
@@ -2625,7 +2731,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                     type="button"
                     onClick={() => handleStepMushafPage(-1)}
                     disabled={mushafPageNumber <= 1}
-                    className="min-h-[38px] px-3 rounded-xl border border-current/20 flex items-center gap-1 disabled:opacity-30 hover:bg-current/5 cursor-pointer disabled:cursor-not-allowed"
+                    className="min-h-[40px] px-3 rounded-xl border border-current/20 flex items-center gap-1 disabled:opacity-30 hover:bg-current/5 cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     {dir === 'rtl' ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
                     <span>{t('السابقة', 'Previous')}</span>
@@ -2647,7 +2753,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                           }
                         }}
                         disabled={isCurrentPageRecordedToday}
-                        className={`min-h-[32px] px-2.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 cursor-pointer ${
+                        className={`min-h-[40px] px-2.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                           isCurrentPageRecordedToday
                             ? 'border-emerald-500/45 text-emerald-500 cursor-default'
                             : isLightPaper
@@ -2671,7 +2777,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                     type="button"
                     onClick={() => handleStepMushafPage(1)}
                     disabled={mushafPageNumber >= 604}
-                    className="min-h-[38px] px-3 rounded-xl border border-current/20 flex items-center gap-1 disabled:opacity-30 hover:bg-current/5 cursor-pointer disabled:cursor-not-allowed"
+                    className="min-h-[40px] px-3 rounded-xl border border-current/20 flex items-center gap-1 disabled:opacity-30 hover:bg-current/5 cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     <span>{t('التالية', 'Next')}</span>
                     {dir === 'rtl' ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
@@ -2816,7 +2922,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                 <button
                   type="button"
                   onClick={() => setReaderMode('page')}
-                  className="underline hover:text-[#D9B45A] cursor-pointer"
+                  className="min-h-[40px] px-2.5 rounded-lg underline hover:text-[#D9B45A] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   {t('عرض صفحات المصحف (٦٠٤)', "Switch to 604-Page Mus'haf")}
                 </button>
@@ -2847,7 +2953,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                     el.scrollIntoView({ behavior: 'smooth', block: 'center' });
                   }
                 }}
-                className="flex items-center gap-1.5 min-w-0 cursor-pointer hover:opacity-80"
+                className="flex items-center gap-1.5 min-w-0 cursor-pointer hover:opacity-80 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 title={t('التمرير إلى الآية المظلّلة', 'Scroll to highlighted Ayah')}
               >
                 <Highlighter className="w-3.5 h-3.5 text-[#D9B45A] shrink-0" />
@@ -2870,7 +2976,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                     );
                   }}
                   title={t('التفسير والتدبر دون إيقاف الصوت', 'Tafsir & Reflection without stopping audio')}
-                  className={`min-h-[28px] px-2 rounded-lg border text-[11px] font-bold flex items-center gap-1 cursor-pointer ${
+                  className={`min-h-[32px] px-2 rounded-lg border text-[11px] font-bold flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                     isLightPaper
                       ? 'border-[#8A6418]/30 text-[#6F4E0E] hover:bg-[#8A6418]/10'
                       : 'border-[#D9B45A]/35 text-[#D9B45A] hover:bg-[#D9B45A]/15'
@@ -2887,7 +2993,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                   }
                   aria-label={t('حفظ علامة وقف', 'Bookmark Ayah')}
                   title={t('علامة وقف', 'Bookmark')}
-                  className={`min-w-[28px] min-h-[28px] rounded-lg border flex items-center justify-center cursor-pointer ${
+                  className={`min-w-[32px] min-h-[32px] rounded-lg border flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                     bookmarksBySurah[manualHighlight.surahNumber] === manualHighlight.ayah.numberInSurah
                       ? 'bg-[#D9B45A]/25 border-[#D9B45A] text-[#8A6418] dark:text-[#D9B45A]'
                       : 'border-current/20 hover:bg-current/5'
@@ -2914,7 +3020,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                     }
                     aria-label={t('مشاركة بطاقة', 'Share card')}
                     title={t('بطاقة مشاركة', 'Share card')}
-                    className="min-w-[28px] min-h-[28px] rounded-lg border border-current/20 hover:bg-current/5 flex items-center justify-center cursor-pointer"
+                    className="min-w-[32px] min-h-[32px] rounded-lg border border-current/20 hover:bg-current/5 flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     <Share2 className="w-3.5 h-3.5" />
                   </button>
@@ -2929,7 +3035,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                         ? t('متابعة التمرير الآلي مع إبقاء التظليل', 'Resume auto-scroll while keeping highlight')
                         : t('إيقاف التمرير الآلي مؤقتًا للتأمل', 'Pause auto-scroll for reflection')
                     }
-                    className={`min-h-[28px] px-2 rounded-lg border text-[11px] font-bold flex items-center gap-1 cursor-pointer ${
+                    className={`min-h-[32px] px-2 rounded-lg border text-[11px] font-bold flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                       isAutoScrollPaused
                         ? 'bg-[#D9B45A] border-[#D9B45A] text-[#1B1A17]'
                         : 'border-current/20 hover:bg-current/5'
@@ -2957,7 +3063,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                       handleClearManualHighlight();
                     }}
                     title={t('نقل قراءة الشيخ لهذه الآية', 'Move Sheikh recitation to this Ayah')}
-                    className="min-h-[28px] px-2 rounded-lg bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                    className="min-h-[32px] px-2 rounded-lg bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-[11px] font-bold flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     <Volume2 className="w-3 h-3 text-[#D9B45A]" />
                     <span className="hidden sm:inline">{t('استماع', 'Listen')}</span>
@@ -2969,7 +3075,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                   onClick={handleClearManualHighlight}
                   aria-label={t('إلغاء التحديد اليدوي', 'Clear manual highlight')}
                   title={t('إلغاء التحديد واستئناف التمرير', 'Clear highlight & resume scroll')}
-                  className="min-w-[28px] min-h-[28px] rounded-lg hover:bg-current/10 flex items-center justify-center cursor-pointer"
+                  className="min-w-[32px] min-h-[32px] rounded-lg hover:bg-current/10 flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -2994,7 +3100,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                         type="button"
                         onClick={handleReturnToReciter}
                         title={t('العودة والتركيز على آية الشيخ الآن', "Return to the Sheikh's live Ayah")}
-                        className={`min-h-[24px] px-2 rounded-full text-[10px] font-bold shrink-0 cursor-pointer border transition-colors ${
+                        className={`min-h-[30px] px-2 rounded-full text-[10px] font-bold shrink-0 cursor-pointer border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                           isLightPaper
                             ? 'border-[#1F3A6E]/30 bg-[#1F3A6E]/10 text-[#1F3A6E] hover:bg-[#1F3A6E]/15'
                             : 'border-[#D9B45A]/35 bg-[#D9B45A]/15 text-[#D9B45A] hover:bg-[#D9B45A]/25'
@@ -3014,7 +3120,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                         'تظليل يدوي: اضغط على أي آية للتحديد والتدبر دون قطع الصوت',
                         'Manual Highlight: tap any Ayah to select & reflect without interrupting audio'
                       )}
-                      className={`min-h-[28px] px-2 rounded-full text-[11px] font-bold flex items-center gap-1 border cursor-pointer transition-colors ${
+                      className={`min-h-[32px] px-2 rounded-full text-[11px] font-bold flex items-center gap-1 border cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                         isManualHighlightMode
                           ? 'bg-[#D9B45A] border-[#D9B45A] text-[#1B1A17]'
                           : isLightPaper
@@ -3030,7 +3136,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                       type="button"
                       onClick={() => setActiveDockSheet('autoscroll')}
                       title={t('سرعة التمرير الآلي البطيء أثناء الاستماع', 'Slow auto-scroll settings while listening')}
-                      className={`min-h-[28px] px-2 rounded-full text-[11px] font-bold flex items-center gap-1 border cursor-pointer transition-colors ${
+                      className={`min-h-[32px] px-2 rounded-full text-[11px] font-bold flex items-center gap-1 border cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                         scrollMode === 'manual-speed' && isAutoScrolling
                           ? isLightPaper
                             ? 'border-[#1F3A6E]/35 bg-[#1F3A6E]/10 text-[#1F3A6E]'
@@ -3050,7 +3156,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                       <button
                         type="button"
                         onClick={onOpenAudioSheet}
-                        className={`min-h-[28px] px-2.5 rounded-full text-[11px] font-bold cursor-pointer ${
+                        className={`min-h-[32px] px-2.5 rounded-full text-[11px] font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                           isLightPaper
                             ? 'bg-[#1F3A6E] text-[#F6EFDD]'
                             : 'bg-[#D9B45A] text-[#1B1A17]'
@@ -3084,7 +3190,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                         'تظليل يدوي: اضغط على أي آية للتحديد والتأمل مع التمرير الآلي',
                         'Manual Highlight: tap any Ayah to select & reflect during auto-scroll'
                       )}
-                      className={`min-h-[30px] px-2 rounded-full text-[11px] font-bold flex items-center gap-1 border cursor-pointer transition-colors ${
+                      className={`min-h-[32px] px-2 rounded-full text-[11px] font-bold flex items-center gap-1 border cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                         isManualHighlightMode
                           ? 'bg-[#D9B45A] border-[#D9B45A] text-[#1B1A17]'
                           : isLightPaper
@@ -3114,7 +3220,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                         onClick={() => handleSpeedStepClick(-1)}
                         aria-label={t('إبطاء سرعة التمرير', 'Decrease scroll speed')}
                         title={t('إبطاء التمرير (اضغط باستمرار للتدرج)', 'Slow down (hold to step)')}
-                        className="min-w-[30px] min-h-[28px] rounded-full flex items-center justify-center hover:bg-current/10 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                        className="min-w-[32px] min-h-[30px] rounded-full flex items-center justify-center hover:bg-current/10 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
                         <Minus className="w-3.5 h-3.5" />
                       </button>
@@ -3123,7 +3229,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                         type="button"
                         onClick={() => setActiveDockSheet('autoscroll')}
                         aria-label={t('السرعة الحالية وفتح الإعدادات', 'Current speed and settings')}
-                        className={`min-w-[46px] min-h-[28px] px-1 rounded-full text-[11px] font-bold tabular-nums cursor-pointer ${
+                        className={`min-w-[46px] min-h-[30px] px-1 rounded-full text-[11px] font-bold tabular-nums cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                           isLightPaper
                             ? 'text-[#1F3A6E] hover:bg-current/5'
                             : 'text-[#D9B45A] hover:bg-current/5'
@@ -3142,7 +3248,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                         onClick={() => handleSpeedStepClick(1)}
                         aria-label={t('زيادة سرعة التمرير', 'Increase scroll speed')}
                         title={t('تسريع التمرير (اضغط باستمرار للتدرج)', 'Speed up (hold to step)')}
-                        className="min-w-[30px] min-h-[28px] rounded-full flex items-center justify-center hover:bg-current/10 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                        className="min-w-[32px] min-h-[30px] rounded-full flex items-center justify-center hover:bg-current/10 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
                         <Plus className="w-3.5 h-3.5" />
                       </button>
@@ -3152,7 +3258,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                       type="button"
                       onClick={() => setActiveDockSheet('autoscroll')}
                       aria-label={t('إعدادات التمرير الآلي', 'Auto-scroll settings')}
-                      className="min-w-[30px] min-h-[30px] rounded-full flex items-center justify-center hover:bg-current/10 cursor-pointer"
+                      className="min-w-[32px] min-h-[32px] rounded-full flex items-center justify-center hover:bg-current/10 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       <SlidersHorizontal className="w-3.5 h-3.5" />
                     </button>
@@ -3258,114 +3364,147 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
           {/* Sheet 1: Quick Page & Juz Jump */}
           {activeDockSheet === 'quickjump' && (
             <div
+              ref={dockSheetDialogRef}
               role="dialog"
+              aria-modal="true"
               aria-label={t('الانتقال السريع للصفحة والجزء', 'Quick jump to Page or Juz')}
               className={`fixed bottom-[5.45rem] left-1/2 -translate-x-1/2 z-[45] w-[min(94vw,520px)] max-h-[70vh] overflow-y-auto rounded-3xl border backdrop-blur-xl p-4 space-y-3.5 animate-in fade-in slide-in-from-bottom-2 duration-150 ${glassSheetClasses}`}
             >
               <div className="flex items-center justify-between pb-2 border-b border-current/12">
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setQuickJumpTab('page')}
-                    className={`min-h-[34px] px-3 rounded-xl text-xs font-bold cursor-pointer ${
-                      quickJumpTab === 'page'
-                        ? 'bg-[#1F3A6E] text-[#F6EFDD]'
-                        : 'hover:bg-current/5 opacity-75'
-                    }`}
-                  >
-                    {t('رقم الصفحة (١–٦٠٤)', 'Page (1–604)')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setQuickJumpTab('juz')}
-                    className={`min-h-[34px] px-3 rounded-xl text-xs font-bold cursor-pointer ${
-                      quickJumpTab === 'juz'
-                        ? 'bg-[#1F3A6E] text-[#F6EFDD]'
-                        : 'hover:bg-current/5 opacity-75'
-                    }`}
-                  >
-                    {t('الأجزاء (٣٠)', 'Juz (30)')}
-                  </button>
+                <div
+                  role="tablist"
+                  aria-label={t('طريقة الانتقال السريع', 'Quick jump mode')}
+                  className="flex items-center gap-1.5"
+                >
+                  {QUICK_JUMP_TABS.map((tabId, idx) => {
+                    const isSelected = quickJumpTab === tabId;
+                    return (
+                      <button
+                        key={tabId}
+                        ref={(el) => {
+                          quickJumpTabRefs.current[tabId] = el;
+                        }}
+                        type="button"
+                        role="tab"
+                        id={`quickjump-tab-${tabId}`}
+                        aria-selected={isSelected}
+                        aria-controls={`quickjump-panel-${tabId}`}
+                        tabIndex={isSelected ? 0 : -1}
+                        onClick={() => setQuickJumpTab(tabId)}
+                        onKeyDown={(e) => {
+                          if (
+                            handleTabListKeyNavigation(
+                              idx,
+                              e.key,
+                              QUICK_JUMP_TABS,
+                              dir === 'rtl',
+                              setQuickJumpTab,
+                              quickJumpTabRefs.current
+                            )
+                          ) {
+                            e.preventDefault();
+                          }
+                        }}
+                        className={`min-h-[40px] px-3 rounded-xl text-xs font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                          isSelected
+                            ? 'bg-[#1F3A6E] text-[#F6EFDD]'
+                            : 'hover:bg-current/5 opacity-75'
+                        }`}
+                      >
+                        {tabId === 'page'
+                          ? t('رقم الصفحة (١–٦٠٤)', 'Page (1–604)')
+                          : t('الأجزاء (٣٠)', 'Juz (30)')}
+                      </button>
+                    );
+                  })}
                 </div>
                 <button
                   type="button"
                   onClick={() => setActiveDockSheet('none')}
                   aria-label={t('إغلاق', 'Close')}
-                  className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-xl hover:bg-current/5 cursor-pointer"
+                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-current/5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              {quickJumpTab === 'page' ? (
-                <form onSubmit={handleJumpMushafPage} className="space-y-3">
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="number"
-                      min={1}
-                      max={604}
-                      value={pageInputDraft}
-                      onChange={(e) => setPageInputDraft(e.target.value)}
-                      placeholder={t('رقم الصفحة (١–٦٠٤)', 'Page number (1–604)')}
-                      aria-label={t('أدخل رقم الصفحة', 'Enter page number')}
-                      className="flex-1 min-h-[44px] px-3 rounded-xl bg-current/5 border border-current/20 text-sm font-bold text-center tabular-nums outline-none focus:border-[#D9B45A]"
-                    />
-                    <button
-                      type="submit"
-                      className="min-h-[44px] px-5 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-xs font-bold cursor-pointer"
-                    >
-                      {t('انتقال', 'Go')}
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-4 gap-1.5 text-xs">
-                    {[1, 50, 100, 200, 300, 400, 500, 582].map((pg) => (
+              <div
+                role="tabpanel"
+                id={`quickjump-panel-${quickJumpTab}`}
+                aria-labelledby={`quickjump-tab-${quickJumpTab}`}
+              >
+                {quickJumpTab === 'page' ? (
+                  <form onSubmit={handleJumpMushafPage} className="space-y-3">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={1}
+                        max={604}
+                        value={pageInputDraft}
+                        onChange={(e) => setPageInputDraft(e.target.value)}
+                        placeholder={t('رقم الصفحة (١–٦٠٤)', 'Page number (1–604)')}
+                        aria-label={t('أدخل رقم الصفحة', 'Enter page number')}
+                        className="flex-1 min-h-[44px] px-3 rounded-xl bg-current/5 border border-current/20 text-sm font-bold text-center tabular-nums outline-none focus:border-[#D9B45A] focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                      />
                       <button
-                        key={pg}
-                        type="button"
-                        onClick={() => {
-                          setReaderMode('page');
-                          jumpToMushafPage(pg);
-                          setActiveDockSheet('none');
-                        }}
-                        className="min-h-[36px] rounded-xl border border-current/15 hover:bg-current/5 font-bold tabular-nums cursor-pointer"
+                        type="submit"
+                        className="min-h-[44px] px-5 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] text-xs font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
-                        {t(`ص ${formatLocalizedDigits(pg, lang)}`, `P ${pg}`)}
+                        {t('انتقال', 'Go')}
                       </button>
-                    ))}
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5 text-xs">
+                      {[1, 50, 100, 200, 300, 400, 500, 582].map((pg) => (
+                        <button
+                          key={pg}
+                          type="button"
+                          onClick={() => {
+                            setReaderMode('page');
+                            jumpToMushafPage(pg);
+                            setActiveDockSheet('none');
+                          }}
+                          className="min-h-[40px] rounded-xl border border-current/15 hover:bg-current/5 font-bold tabular-nums cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                        >
+                          {t(`ص ${formatLocalizedDigits(pg, lang)}`, `P ${pg}`)}
+                        </button>
+                      ))}
+                    </div>
+                  </form>
+                ) : (
+                  <div className="grid grid-cols-5 sm:grid-cols-6 gap-1.5 text-xs">
+                    {Array.from({ length: 30 }, (_, idx) => idx + 1).map((juz) => {
+                      const isCurrent = juz === headerJuzNumber;
+                      return (
+                        <button
+                          key={juz}
+                          type="button"
+                          onClick={() => {
+                            setActiveDockSheet('none');
+                            onNavigateToJuz?.(juz);
+                          }}
+                          className={`min-h-[40px] rounded-xl border font-bold tabular-nums cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                            isCurrent
+                              ? 'bg-[#1F3A6E] text-[#D9B45A] border-[#D9B45A]/60'
+                              : 'border-current/15 hover:bg-current/5'
+                          }`}
+                          title={getJuzLabel(juz, lang)}
+                        >
+                          {t(`جـ ${formatLocalizedDigits(juz, lang)}`, `Juz ${juz}`)}
+                        </button>
+                      );
+                    })}
                   </div>
-                </form>
-              ) : (
-                <div className="grid grid-cols-5 sm:grid-cols-6 gap-1.5 text-xs">
-                  {Array.from({ length: 30 }, (_, idx) => idx + 1).map((juz) => {
-                    const isCurrent = juz === headerJuzNumber;
-                    return (
-                      <button
-                        key={juz}
-                        type="button"
-                        onClick={() => {
-                          setActiveDockSheet('none');
-                          onNavigateToJuz?.(juz);
-                        }}
-                        className={`min-h-[40px] rounded-xl border font-bold tabular-nums cursor-pointer transition-colors ${
-                          isCurrent
-                            ? 'bg-[#1F3A6E] text-[#D9B45A] border-[#D9B45A]/60'
-                            : 'border-current/15 hover:bg-current/5'
-                        }`}
-                        title={getJuzLabel(juz, lang)}
-                      >
-                        {t(`جـ ${formatLocalizedDigits(juz, lang)}`, `Juz ${juz}`)}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+                )}
+              </div>
             </div>
           )}
 
           {/* Sheet 2: Bookmarks & Resume ("المراجع" / "Saved") */}
           {activeDockSheet === 'bookmarks' && (
             <div
+              ref={dockSheetDialogRef}
               role="dialog"
+              aria-modal="true"
               aria-label={t('المراجع وعلامات الوقف', 'Bookmarks & Resume')}
               className={`fixed bottom-[5.45rem] left-1/2 -translate-x-1/2 z-[45] w-[min(94vw,520px)] max-h-[70vh] overflow-y-auto rounded-3xl border backdrop-blur-xl p-4 space-y-3.5 animate-in fade-in slide-in-from-bottom-2 duration-150 ${glassSheetClasses}`}
             >
@@ -3378,7 +3517,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                   type="button"
                   onClick={() => setActiveDockSheet('none')}
                   aria-label={t('إغلاق المراجع', 'Close bookmarks')}
-                  className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-xl hover:bg-current/5 cursor-pointer"
+                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-current/5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -3389,7 +3528,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                 <button
                   type="button"
                   onClick={() => handleToggleBookmark(activeAyahContext.ayah.numberInSurah, activeAyahContext.surahNumber)}
-                  className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-2xl border text-xs font-bold flex items-center justify-between cursor-pointer ${
+                  className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-2xl border text-xs font-bold flex items-center justify-between cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                     currentBookmarkOnActive
                       ? 'bg-[#D9B45A]/20 border-[#D9B45A]/60 text-[#8A6418] dark:text-[#D9B45A]'
                       : 'bg-[#1F3A6E] border-[#648CD4]/40 text-[#F6EFDD]'
@@ -3420,7 +3559,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                     setActiveDockSheet('none');
                     onNavigateToAyah?.(savedResumePos.surahNumber, savedResumePos.ayahNumber);
                   }}
-                  className="w-full min-h-[44px] px-3.5 py-2.5 rounded-2xl border border-current/15 hover:bg-current/5 text-xs flex items-center justify-between cursor-pointer"
+                  className="w-full min-h-[44px] px-3.5 py-2.5 rounded-2xl border border-current/15 hover:bg-current/5 text-xs flex items-center justify-between cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <span className="flex items-center gap-2 font-bold">
                     <Compass className={`w-4 h-4 ${isLightPaper ? 'text-[#1F3A6E]' : 'text-[#D9B45A]'}`} />
@@ -3462,7 +3601,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                           setActiveDockSheet('none');
                           onNavigateToAyah?.(b.surahNumber, b.ayahNumber);
                         }}
-                        className="w-full p-2.5 rounded-xl border border-current/15 hover:bg-current/5 text-start flex items-center justify-between gap-2 cursor-pointer"
+                        className="w-full min-h-[44px] p-2.5 rounded-xl border border-current/15 hover:bg-current/5 text-start flex items-center justify-between gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
                         <div className="min-w-0">
                           <div className="text-xs font-bold">
@@ -3495,7 +3634,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                     setActiveDockSheet('none');
                     onNavigateView('journal');
                   }}
-                  className="w-full min-h-[40px] rounded-xl border border-current/15 hover:bg-current/5 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="w-full min-h-[40px] rounded-xl border border-current/15 hover:bg-current/5 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <PenLine className="w-3.5 h-3.5" />
                   <span>{t('فتح مفكرتي والعلامات', 'Open Notes & Bookmarks')}</span>
@@ -3507,7 +3646,9 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
           {/* Sheet 3: Auto-Scroll Settings */}
           {activeDockSheet === 'autoscroll' && (
             <div
+              ref={dockSheetDialogRef}
               role="dialog"
+              aria-modal="true"
               aria-label={t('إعدادات التمرير التلقائي', 'Auto-scroll settings')}
               className={`fixed bottom-[5.45rem] left-1/2 -translate-x-1/2 z-[45] w-[min(94vw,520px)] rounded-3xl border backdrop-blur-xl p-4 space-y-3.5 animate-in fade-in slide-in-from-bottom-2 duration-150 ${glassSheetClasses}`}
             >
@@ -3520,7 +3661,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                   type="button"
                   onClick={() => setActiveDockSheet('none')}
                   aria-label={t('إغلاق', 'Close')}
-                  className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-xl hover:bg-current/5 cursor-pointer"
+                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-current/5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -3530,11 +3671,12 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                 <div className="grid grid-cols-2 gap-1.5 bg-current/5 p-1 rounded-xl text-xs">
                   <button
                     type="button"
+                    aria-pressed={scrollMode === 'reciter-sync'}
                     onClick={() => {
                       setScrollMode('reciter-sync');
                       setIsAutoScrolling(true);
                     }}
-                    className={`min-h-[38px] rounded-lg font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
+                    className={`min-h-[40px] rounded-lg font-bold flex items-center justify-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                       scrollMode === 'reciter-sync' ? 'bg-[#1F3A6E] text-[#F6EFDD]' : 'opacity-75'
                     }`}
                   >
@@ -3543,11 +3685,12 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                   </button>
                   <button
                     type="button"
+                    aria-pressed={scrollMode === 'manual-speed'}
                     onClick={() => {
                       setScrollMode('manual-speed');
                       setIsAutoScrolling(true);
                     }}
-                    className={`min-h-[38px] rounded-lg font-bold cursor-pointer ${
+                    className={`min-h-[40px] rounded-lg font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                       scrollMode === 'manual-speed' ? 'bg-[#D9B45A] text-[#1B1A17]' : 'opacity-75'
                     }`}
                   >
@@ -3560,8 +3703,9 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
 
               <button
                 type="button"
+                aria-pressed={isManualHighlightMode}
                 onClick={handleToggleManualHighlightMode}
-                className={`w-full min-h-[42px] px-3 py-2 rounded-xl border text-xs flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                className={`w-full min-h-[42px] px-3 py-2 rounded-xl border text-xs flex items-center justify-between gap-2 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   isManualHighlightMode
                     ? 'bg-[#D9B45A]/15 border-[#D9B45A]/60 text-[#6F4E0E] dark:text-[#D9B45A]'
                     : 'border-current/15 hover:bg-current/5'
@@ -3600,13 +3744,14 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                     <button
                       key={preset.id}
                       type="button"
+                      aria-pressed={isSelected}
                       onClick={() => {
                         setAutoScrollSpeed(preset.speed);
                         setScrollMode('manual-speed');
                         setIsAutoScrolling(true);
                         setIsAutoScrollPaused(false);
                       }}
-                      className={`min-h-[44px] px-2 py-1.5 rounded-xl border flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                      className={`min-h-[44px] px-2 py-1.5 rounded-xl border flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                         isSelected
                           ? 'bg-[#1F3A6E] text-[#F6EFDD] border-[#D9B45A]'
                           : 'border-current/15 hover:bg-current/5'
@@ -3650,7 +3795,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                     onPointerCancel={clearSpeedHoldTimers}
                     onClick={() => handleSpeedStepClick(-1)}
                     aria-label={t('إبطاء سرعة التمرير', 'Decrease scroll speed')}
-                    className="min-w-[40px] min-h-[40px] rounded-xl border border-current/20 hover:bg-current/5 flex items-center justify-center disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                    className="min-w-[40px] min-h-[40px] rounded-xl border border-current/20 hover:bg-current/5 flex items-center justify-center disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     <Minus className="w-4 h-4" />
                   </button>
@@ -3667,7 +3812,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                       setAutoScrollSpeed(next);
                       setScrollMode('manual-speed');
                     }}
-                    className="flex-1 h-2 accent-[#1F3A6E] dark:accent-[#D9B45A] cursor-pointer"
+                    className="flex-1 h-2 accent-[#1F3A6E] dark:accent-[#D9B45A] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] rounded-lg"
                   />
 
                   <button
@@ -3679,7 +3824,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                     onPointerCancel={clearSpeedHoldTimers}
                     onClick={() => handleSpeedStepClick(1)}
                     aria-label={t('زيادة سرعة التمرير', 'Increase scroll speed')}
-                    className="min-w-[40px] min-h-[40px] rounded-xl border border-current/20 hover:bg-current/5 flex items-center justify-center disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                    className="min-w-[40px] min-h-[40px] rounded-xl border border-current/20 hover:bg-current/5 flex items-center justify-center disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                   >
                     <Plus className="w-4 h-4" />
                   </button>
@@ -3688,8 +3833,9 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
 
               <button
                 type="button"
+                aria-pressed={pauseAtAyahEnds}
                 onClick={() => setPauseAtAyahEnds((p) => !p)}
-                className="w-full min-h-[40px] px-3 rounded-xl border border-current/15 text-xs font-semibold flex items-center justify-between cursor-pointer"
+                className="w-full min-h-[40px] px-3 rounded-xl border border-current/15 text-xs font-semibold flex items-center justify-between cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <span className="opacity-75">{t('حركة النزول:', 'Scroll Rhythm:')}</span>
                 <span className="font-bold">
@@ -3701,8 +3847,9 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
 
               <button
                 type="button"
+                aria-pressed={adaptiveScrollPace}
                 onClick={() => setAdaptiveScrollPace((v) => !v)}
-                className="w-full min-h-[40px] px-3 rounded-xl border border-current/15 text-xs font-semibold flex items-center justify-between cursor-pointer"
+                className="w-full min-h-[40px] px-3 rounded-xl border border-current/15 text-xs font-semibold flex items-center justify-between cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <span className="opacity-75">{t('موازنة السرعة مع حجم الخط:', 'Adapt to font size:')}</span>
                 <span className="font-bold">
@@ -3714,8 +3861,9 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
 
               <button
                 type="button"
+                aria-pressed={autoAdvancePage}
                 onClick={() => setAutoAdvancePage((v) => !v)}
-                className={`w-full min-h-[42px] px-3 rounded-xl border text-xs font-semibold flex items-center justify-between cursor-pointer transition-colors ${
+                className={`w-full min-h-[42px] px-3 rounded-xl border text-xs font-semibold flex items-center justify-between cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   autoAdvancePage
                     ? 'border-[#D9B45A]/50 bg-[#1F3A6E]/10'
                     : 'border-current/15 hover:bg-current/5'
@@ -3757,7 +3905,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                   }
                   setActiveDockSheet('none');
                 }}
-                className={`w-full min-h-[44px] rounded-2xl font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+                className={`w-full min-h-[44px] rounded-2xl font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   isAutoScrolling
                     ? 'border border-current/20 hover:bg-current/5'
                     : 'bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] border border-[#D9B45A]/50'
@@ -3776,7 +3924,9 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
           {/* Sheet 4: Unified "More" Drawer (Current Ayah + Mushaf Settings + Bayan Sections) */}
           {activeDockSheet === 'more' && (
             <div
+              ref={dockSheetDialogRef}
               role="dialog"
+              aria-modal="true"
               aria-label={t('المزيد وإعدادات المصحف', "More & Mus'haf Settings")}
               className={`fixed bottom-[5.45rem] left-1/2 -translate-x-1/2 z-[45] w-[min(94vw,540px)] max-h-[75vh] overflow-y-auto rounded-3xl border backdrop-blur-xl p-4 space-y-4 animate-in fade-in slide-in-from-bottom-2 duration-150 ${glassSheetClasses}`}
             >
@@ -3788,7 +3938,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                   type="button"
                   onClick={() => setActiveDockSheet('none')}
                   aria-label={t('إغلاق المزيد', 'Close settings')}
-                  className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-xl hover:bg-current/5 cursor-pointer"
+                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-current/5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -3814,7 +3964,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                           activeAyahContext.surahName
                         );
                       }}
-                      className="min-h-[42px] px-2 rounded-xl border border-current/15 hover:bg-current/5 font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                      className="min-h-[42px] px-2 rounded-xl border border-current/15 hover:bg-current/5 font-bold flex items-center justify-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       <PenLine className="w-3.5 h-3.5" />
                       <span>{t('التفسير', 'Tafsir')}</span>
@@ -3831,7 +3981,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                             activeAyahContext.surahName
                           );
                         }}
-                        className="min-h-[42px] px-2 rounded-xl border border-current/15 hover:bg-current/5 font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                        className="min-h-[42px] px-2 rounded-xl border border-current/15 hover:bg-current/5 font-bold flex items-center justify-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
                         <Share2 className="w-3.5 h-3.5" />
                         <span>{t('مشاركة بطاقة', 'Share Card')}</span>
@@ -3845,7 +3995,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                           setActiveDockSheet('none');
                           onOpenAudioSheet();
                         }}
-                        className="min-h-[42px] px-2 rounded-xl bg-[#1F3A6E] text-[#F6EFDD] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                        className="min-h-[42px] px-2 rounded-xl bg-[#1F3A6E] text-[#F6EFDD] font-bold flex items-center justify-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
                         <Volume2 className="w-3.5 h-3.5 text-[#D9B45A]" />
                         <span>{t('خيارات الصوت', 'Audio')}</span>
@@ -3860,8 +4010,9 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                 <div className="grid grid-cols-2 gap-1.5 bg-current/5 p-1 rounded-xl">
                   <button
                     type="button"
+                    aria-pressed={readerMode === 'page'}
                     onClick={() => setReaderMode('page')}
-                    className={`min-h-[38px] rounded-lg font-bold cursor-pointer ${
+                    className={`min-h-[40px] rounded-lg font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                       readerMode === 'page' ? 'bg-[#1F3A6E] text-[#F6EFDD]' : 'opacity-75'
                     }`}
                   >
@@ -3869,8 +4020,9 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                   </button>
                   <button
                     type="button"
+                    aria-pressed={readerMode === 'surah'}
                     onClick={() => setReaderMode('surah')}
-                    className={`min-h-[38px] rounded-lg font-bold cursor-pointer ${
+                    className={`min-h-[40px] rounded-lg font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                       readerMode === 'surah' ? 'bg-[#1F3A6E] text-[#F6EFDD]' : 'opacity-75'
                     }`}
                   >
@@ -3880,12 +4032,12 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
 
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold opacity-80">{t('حجم الخط:', 'Font size:')}</span>
-                  <div className="flex items-center gap-1.5 border border-current/15 rounded-xl px-2 py-1 tabular-nums">
+                  <div className="flex items-center gap-1.5 border border-current/15 rounded-xl px-1.5 py-1 tabular-nums">
                     <button
                       type="button"
                       onClick={() => setFontSize((s) => clampMushafFontSize(s - 2))}
                       aria-label={t('تصغير الخط', 'Decrease font size')}
-                      className="min-w-[34px] min-h-[32px] flex items-center justify-center cursor-pointer"
+                      className="min-w-[40px] min-h-[40px] rounded-lg flex items-center justify-center hover:bg-current/5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       <ZoomOut className="w-4 h-4" />
                     </button>
@@ -3896,7 +4048,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                       type="button"
                       onClick={() => setFontSize((s) => clampMushafFontSize(s + 2))}
                       aria-label={t('تكبير الخط', 'Increase font size')}
-                      className="min-w-[34px] min-h-[32px] flex items-center justify-center cursor-pointer"
+                      className="min-w-[40px] min-h-[40px] rounded-lg flex items-center justify-center hover:bg-current/5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                     >
                       <ZoomIn className="w-4 h-4" />
                     </button>
@@ -3908,33 +4060,37 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
+                      aria-pressed={theme === 'parchment'}
                       onClick={() => handleSelectPaperTheme('parchment')}
                       aria-label={t('ورق نهاري دافئ', 'Warm Parchment')}
-                      className={`w-7 h-7 rounded-lg bg-[#F6EFDD] border cursor-pointer ${
+                      className={`w-10 h-10 rounded-xl bg-[#F6EFDD] border cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                         theme === 'parchment' ? 'ring-2 ring-[#D9B45A] border-[#1B1A17]' : 'border-slate-400'
                       }`}
                     />
                     <button
                       type="button"
+                      aria-pressed={theme === 'sepia'}
                       onClick={() => handleSelectPaperTheme('sepia')}
                       aria-label={t('ورق عاجي', 'Ivory Sepia')}
-                      className={`w-7 h-7 rounded-lg bg-[#f4eedb] border cursor-pointer ${
+                      className={`w-10 h-10 rounded-xl bg-[#f4eedb] border cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                         theme === 'sepia' ? 'ring-2 ring-[#D9B45A] border-amber-900' : 'border-amber-700/60'
                       }`}
                     />
                     <button
                       type="button"
+                      aria-pressed={theme === 'dark'}
                       onClick={() => handleSelectPaperTheme('dark')}
                       aria-label={t('حبر ليلي', 'Midnight Ink')}
-                      className={`w-7 h-7 rounded-lg bg-[#10161F] border cursor-pointer ${
+                      className={`w-10 h-10 rounded-xl bg-[#10161F] border cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                         theme === 'dark' ? 'ring-2 ring-[#D9B45A] border-white' : 'border-slate-600'
                       }`}
                     />
                     <button
                       type="button"
+                      aria-pressed={theme === 'emerald'}
                       onClick={() => handleSelectPaperTheme('emerald')}
                       aria-label={t('الزمرد الليلي', 'Deep Emerald')}
-                      className={`w-7 h-7 rounded-lg bg-[#061914] border cursor-pointer ${
+                      className={`w-10 h-10 rounded-xl bg-[#061914] border cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                         theme === 'emerald' ? 'ring-2 ring-[#D9B45A] border-white' : 'border-emerald-800'
                       }`}
                     />
@@ -3944,8 +4100,9 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
+                    aria-pressed={isRuledLines}
                     onClick={() => setIsRuledLines((r) => !r)}
-                    className={`min-h-[40px] px-3 rounded-xl border font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
+                    className={`min-h-[44px] px-3 rounded-xl border font-bold flex items-center justify-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                       isRuledLines ? 'bg-[#1F3A6E] text-[#F6EFDD] border-[#D9B45A]/50' : 'border-current/15'
                     }`}
                   >
@@ -4160,7 +4317,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                             setActiveDockSheet('none');
                             onNavigateView(sec.id);
                           }}
-                          className="min-h-[42px] px-2.5 py-2 rounded-xl border border-current/15 hover:bg-current/5 font-semibold flex items-center gap-2 cursor-pointer text-start"
+                          className="min-h-[42px] px-2.5 py-2 rounded-xl border border-current/15 hover:bg-current/5 font-semibold flex items-center gap-2 cursor-pointer text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                         >
                           <Icon className={`w-4 h-4 shrink-0 ${isLightPaper ? 'text-[#1F3A6E]' : 'text-[#D9B45A]'}`} />
                           <span className="truncate">{sec.label}</span>
@@ -4174,12 +4331,34 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                           setActiveDockSheet('none');
                           onOpenKhatmaPlanner();
                         }}
-                        className="min-h-[42px] px-2.5 py-2 rounded-xl border border-current/15 hover:bg-current/5 font-semibold flex items-center gap-2 cursor-pointer text-start"
+                        className="min-h-[42px] px-2.5 py-2 rounded-xl border border-current/15 hover:bg-current/5 font-semibold flex items-center gap-2 cursor-pointer text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
                         <BookOpen className={`w-4 h-4 shrink-0 ${isLightPaper ? 'text-[#1F3A6E]' : 'text-[#D9B45A]'}`} />
                         <span className="truncate">{t('مخطط الورد', 'Daily Wird')}</span>
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveDockSheet('none');
+                        onNavigateView('analytics');
+                      }}
+                      className="min-h-[42px] px-2.5 py-2 rounded-xl border border-current/15 hover:bg-current/5 font-semibold flex items-center gap-2 cursor-pointer text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                    >
+                      <HardDriveDownload className={`w-4 h-4 shrink-0 ${isLightPaper ? 'text-[#1F3A6E]' : 'text-[#D9B45A]'}`} />
+                      <span className="truncate">{t('مكتبة دون اتصال', 'Offline Library')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveDockSheet('none');
+                        setIsShortcutsModalOpen(true);
+                      }}
+                      className="min-h-[42px] px-2.5 py-2 rounded-xl border border-current/15 hover:bg-current/5 font-semibold flex items-center gap-2 cursor-pointer text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                    >
+                      <Keyboard className={`w-4 h-4 shrink-0 ${isLightPaper ? 'text-[#1F3A6E]' : 'text-[#D9B45A]'}`} />
+                      <span className="truncate">{t('الاختصارات والإيماءات', 'Shortcuts Guide')}</span>
+                    </button>
                   </div>
                 </div>
               )}
@@ -4196,7 +4375,9 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
             onClick={() => setQuickActionTarget(null)}
           />
           <div
+            ref={quickActionDialogRef}
             role="dialog"
+            aria-modal="true"
             aria-label={t(`خيارات الآية ${quickActionTarget.ayah.numberInSurah}`, `Ayah ${quickActionTarget.ayah.numberInSurah} options`)}
             className={`fixed left-1/2 -translate-x-1/2 z-50 w-[min(94vw,460px)] p-3.5 rounded-3xl border backdrop-blur-xl space-y-3 animate-in fade-in slide-in-from-bottom-2 duration-150 ${glassSheetClasses} ${
               isChromeHidden ? 'bottom-6' : 'bottom-[5.45rem]'
@@ -4218,7 +4399,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                 type="button"
                 onClick={() => setQuickActionTarget(null)}
                 aria-label={t('إغلاق شريط الآية', 'Close Ayah menu')}
-                className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-xl hover:bg-current/5 cursor-pointer shrink-0"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-current/5 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -4233,7 +4414,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                     setManualHighlight(null);
                     setQuickActionTarget(null);
                   }}
-                  className="min-h-[44px] py-2 px-2.5 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  className="min-h-[44px] py-2 px-2.5 rounded-xl bg-[#1F3A6E] hover:bg-[#2E5499] text-[#F6EFDD] font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <Volume2 className="w-4 h-4 text-[#D9B45A] shrink-0" />
                   <span>{t('استماع', 'Listen')}</span>
@@ -4247,7 +4428,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                   setQuickActionTarget(null);
                   onOpenTadabburModal(target.ayah, target.surahNumber, target.surahName);
                 }}
-                className="min-h-[44px] py-2 px-2.5 rounded-xl border border-current/20 hover:bg-current/5 font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                className="min-h-[44px] py-2 px-2.5 rounded-xl border border-current/20 hover:bg-current/5 font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
               >
                 <PenLine className={`w-4 h-4 shrink-0 ${isLightPaper ? 'text-[#8A6418]' : 'text-[#D9B45A]'}`} />
                 <span>{t('تفسير وتدبّر', 'Tafsir & Notes')}</span>
@@ -4258,7 +4439,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                 onClick={() => {
                   handleToggleBookmark(quickActionTarget.ayah.numberInSurah, quickActionTarget.surahNumber);
                 }}
-                className={`min-h-[44px] py-2 px-2.5 rounded-xl border font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                className={`min-h-[44px] py-2 px-2.5 rounded-xl border font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                   bookmarksBySurah[quickActionTarget.surahNumber] === quickActionTarget.ayah.numberInSurah
                     ? 'bg-[#D9B45A]/20 border-[#D9B45A] text-[#8A6418] dark:text-[#D9B45A]'
                     : 'border-current/20 hover:bg-current/5'
@@ -4303,7 +4484,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                         }, 2000);
                       }
                     }}
-                    className={`min-h-[44px] py-2 px-2.5 rounded-xl border font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+                    className={`min-h-[44px] py-2 px-2.5 rounded-xl border font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
                       isCopied
                         ? 'bg-emerald-600/15 border-emerald-600/50 text-emerald-700 dark:text-emerald-300'
                         : 'border-current/20 hover:bg-current/5'
@@ -4327,16 +4508,41 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                     setQuickActionTarget(null);
                     onOpenShareModal(target.ayah, target.surahNumber, target.surahName);
                   }}
-                  className="min-h-[44px] py-2 px-2.5 rounded-xl border border-current/20 hover:bg-current/5 font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  className="min-h-[44px] py-2 px-2.5 rounded-xl border border-current/20 hover:bg-current/5 font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                 >
                   <Share2 className={`w-4 h-4 shrink-0 ${isLightPaper ? 'text-[#8A6418]' : 'text-[#D9B45A]'}`} />
                   <span>{t('بطاقة', 'Share')}</span>
+                </button>
+              )}
+
+              {onOpenMemorization && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = quickActionTarget;
+                    setQuickActionTarget(null);
+                    onOpenMemorization({
+                      surahNumber: target.surahNumber,
+                      pageNumber: target.ayah.page || surahData.meta.startPage || 1,
+                      ayahNumber: target.ayah.numberInSurah,
+                      readerMode,
+                    });
+                  }}
+                  className="min-h-[44px] py-2 px-2.5 rounded-xl border border-current/20 hover:bg-current/5 font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                >
+                  <Award className={`w-4 h-4 shrink-0 ${isLightPaper ? 'text-[#8A6418]' : 'text-[#D9B45A]'}`} />
+                  <span>{t('حفظ الآية', 'Memorize')}</span>
                 </button>
               )}
             </div>
           </div>
         </>
       )}
+
+      <ReaderShortcutsModal
+        isOpen={isShortcutsModalOpen}
+        onClose={() => setIsShortcutsModalOpen(false)}
+      />
     </div>
   );
 };
