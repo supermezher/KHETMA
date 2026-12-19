@@ -36,6 +36,7 @@ interface MobileMoreDrawerProps {
   onEnterFullScreen: () => void;
   onOpenKhatmaPlanner: () => void;
   onOpenDockCustomize: () => void;
+  onOpenPrivacyCenter: () => void;
 }
 
 export const MobileMoreDrawer: React.FC<MobileMoreDrawerProps> = ({
@@ -50,6 +51,7 @@ export const MobileMoreDrawer: React.FC<MobileMoreDrawerProps> = ({
   onEnterFullScreen,
   onOpenKhatmaPlanner,
   onOpenDockCustomize,
+  onOpenPrivacyCenter,
 }) => {
   const { lang, toggleLang, t } = useLanguage();
   const mobileMoreDrawerRef = useRef<HTMLDivElement | null>(null);
@@ -387,6 +389,17 @@ export const MobileMoreDrawer: React.FC<MobileMoreDrawerProps> = ({
                 >
                   <Settings className="w-3.5 h-3.5 text-[#8A6418] dark:text-[#D9B45A]" />
                   <span>{t('ترتيب الشريط', 'Reorder Dock')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSetMobileMoreOpen(false);
+                    onOpenPrivacyCenter();
+                  }}
+                  className="min-h-[40px] py-1.5 px-3 rounded-xl bg-emerald-500/10 border border-emerald-500/35 text-emerald-800 dark:text-emerald-200 font-bold text-xs flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>{t('الخصوصية', 'Privacy')}</span>
                 </button>
               </div>
             </div>

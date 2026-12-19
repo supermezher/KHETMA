@@ -40,6 +40,7 @@ import {
   Download,
   Bell,
   BellOff,
+  ShieldCheck,
 } from 'lucide-react';
 import { SURAHS_LIST, getSurahDisplayName, getSurahFullTitle } from '../data/quranMetadata';
 import {
@@ -92,6 +93,8 @@ import {
   getKidAvatarDisplayLabel,
   loadKidsHifzState,
   makeAyahKey,
+  normalizeNumericDigits,
+  parseParentGateAnswer,
   playKidEncouragementSound,
   recordKidAyahCycle,
   resolveActiveWordIndex,
@@ -104,6 +107,7 @@ import {
   attachRemoteSubmissionMediaApi,
   blobToDataUrl,
   createRemoteKidsCircleApi,
+  deleteKidSubmissionApi,
   evaluateKidVoiceSubmissionApi,
   fetchRemoteCircleAsAdminApi,
   fetchRemoteCircleAsKidApi,
@@ -132,6 +136,12 @@ import {
 } from '../data/firebaseMediaStorage';
 import { CircleSupervisorAnalytics } from './CircleSupervisorAnalytics';
 import { KidsCertificateModal } from './KidsCertificateModal';
+import { ParentAudioConsentModal } from './ParentAudioConsentModal';
+import { PrivacyCenterModal } from './PrivacyCenterModal';
+import {
+  grantParentAudioConsent,
+  hasParentAudioConsent,
+} from '../utils/privacyConsent';
 import {
   getSavedCirclePushEndpoint,
   subscribeCirclePush,
@@ -298,6 +308,14 @@ export const KidsHifzSection: React.FC = () => {
   const [kidPushEnabled, setKidPushEnabled] = useState<boolean>(false);
   const [kidPushBusy, setKidPushBusy] = useState<boolean>(false);
   const [pushNotice, setPushNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const [isParentConsentOpen, setIsParentConsentOpen] = useState<boolean>(false);
+  const [isPrivacyOpen, setIsPrivacyOpen] = useState<boolean>(false);
+  const [deletingSubId, setDeletingSubId] = useState<string | null>(null);
+  const [confirmDeleteSubId, setConfirmDeleteSubId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPushNotice(null);
+  }, [viewMode]);
 
   useEffect(() => {
     if (!supervisorSession) {
@@ -1518,15 +1536,7 @@ export const KidsHifzSection: React.FC = () => {
   };
 
   // Child Voice Recorder handlers
-  const handleToggleVoiceRecord = async () => {
-    setMicError(null);
-    setSubmissionNotice(null);
-    if (isRecordingVoice) {
-      mediaRecorderRef.current?.stop();
-      setIsRecordingVoice(false);
-      return;
-    }
-
+  const beginVoiceRecordingAfterConsent = async () => {
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       setMicError(t('التسجيل الصوتي غير مدعوم في هذا المتصفح.', 'Audio recording is not supported in this browser.'));
       return;
@@ -1595,6 +1605,21 @@ export const KidsHifzSection: React.FC = () => {
       );
       setIsRecordingVoice(false);
     }
+  };
+
+  const handleToggleVoiceRecord = async () => {
+    setMicError(null);
+    setSubmissionNotice(null);
+    if (isRecordingVoice) {
+      mediaRecorderRef.current?.stop();
+      setIsRecordingVoice(false);
+      return;
+    }
+    if (!hasParentAudioConsent()) {
+      setIsParentConsentOpen(true);
+      return;
+    }
+    await beginVoiceRecordingAfterConsent();
   };
 
   const handlePlayRecordedVoice = () => {
@@ -1968,8 +1993,8 @@ export const KidsHifzSection: React.FC = () => {
 
   const handleSubmitGate = (e: React.FormEvent) => {
     e.preventDefault();
-    const parsed = Number(gateInput.trim());
-    if (parsed === gateChallenge.answer) {
+    const parsed = parseParentGateAnswer(gateInput);
+    if (parsed !== null && parsed === gateChallenge.answer) {
       setIsGateModalOpen(false);
       setGateError(null);
       setViewMode('supervisor');
@@ -2468,6 +2493,15 @@ export const KidsHifzSection: React.FC = () => {
 
                       <button
                         type="button"
+                        onClick={() => setIsPrivacyOpen(true)}
+                        className="min-h-[44px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-[#F3E9D2] dark:hover:bg-slate-800 border border-emerald-500/35 text-xs font-bold text-emerald-800 dark:text-emerald-200 flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                      >
+                        <ShieldCheck className="w-4 h-4 shrink-0" />
+                        <span>{t('الخصوصية', 'Privacy')}</span>
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() => {
                           saveSupervisorCircleSession(null);
                           setSupervisorSession(null);
@@ -2945,6 +2979,61 @@ export const KidsHifzSection: React.FC = () => {
                                       </button>
                                     );
                                   })()}
+
+                                  {confirmDeleteSubId === sub.id ? (
+                                    <div className="flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        disabled={deletingSubId === sub.id}
+                                        onClick={async () => {
+                                          if (!supervisorSession) return;
+                                          setDeletingSubId(sub.id);
+                                          try {
+                                            await deleteKidSubmissionApi(
+                                              supervisorSession.circleCode,
+                                              sub.id,
+                                              { adminKey: supervisorSession.adminKey }
+                                            );
+                                            setRemoteSubmissions((prev) =>
+                                              prev.filter((item) => item.id !== sub.id)
+                                            );
+                                            setConfirmDeleteSubId(null);
+                                            setRemoteSuccessMsg(
+                                              t('تم حذف التسجيل الصوتي نهائياً.', 'Voice recording deleted permanently.')
+                                            );
+                                          } catch (err) {
+                                            setRemoteError(
+                                              err instanceof Error
+                                                ? err.message
+                                                : t('تعذر حذف التسجيل.', 'Failed to delete recording.')
+                                            );
+                                          } finally {
+                                            setDeletingSubId(null);
+                                          }
+                                        }}
+                                        className="min-h-[36px] px-2.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                                      >
+                                        {deletingSubId === sub.id ? '...' : t('تأكيد', 'Delete')}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteSubId(null)}
+                                        className="min-h-[36px] px-2 rounded-lg border border-slate-400/40 text-[11px] font-bold cursor-pointer"
+                                      >
+                                        {t('إلغاء', 'Cancel')}
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteSubId(sub.id)}
+                                      aria-label={t('حذف هذا التسجيل الصوتي', 'Delete this voice recording')}
+                                      title={t('حذف هذا التسجيل الصوتي', 'Delete this voice recording')}
+                                      className="min-w-[38px] min-h-[40px] rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-950/70 border border-rose-300/70 dark:border-rose-500/35 text-rose-700 dark:text-rose-300 flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
                                 </div>
                               </div>
 
@@ -3540,6 +3629,35 @@ export const KidsHifzSection: React.FC = () => {
           data={certificateModal?.data ?? null}
           initialMode={certificateModal?.initialMode ?? 'certificate'}
         />
+        <PrivacyCenterModal
+          isOpen={isPrivacyOpen}
+          onClose={() => setIsPrivacyOpen(false)}
+          kidsContext={
+            supervisorSession && selectedRemoteKid
+              ? {
+                  circleCode: supervisorSession.circleCode,
+                  kidId: selectedRemoteKid.kidId,
+                  kidName: selectedRemoteKid.name,
+                  auth: { adminKey: supervisorSession.adminKey },
+                  onAfterDeleteRecordings: () => {
+                    setRemoteSubmissions((prev) =>
+                      prev.filter((s) => s.kidId !== selectedRemoteKid.kidId)
+                    );
+                  },
+                  onAfterLeaveCircle: () => {
+                    setRemoteSubmissions((prev) =>
+                      prev.filter((s) => s.kidId !== selectedRemoteKid.kidId)
+                    );
+                    setRemoteCircleKids((prev) =>
+                      prev.filter((k) => k.kidId !== selectedRemoteKid.kidId)
+                    );
+                    setSelectedRemoteKidId('');
+                  },
+                }
+              : null
+          }
+          onLocalDataCleared={() => window.location.reload()}
+        />
       </section>
     );
   }
@@ -3722,6 +3840,14 @@ export const KidsHifzSection: React.FC = () => {
                   ? t('التنبيهات مفعّلة', 'Alerts On')
                   : t('تفعيل التنبيهات', 'Enable Alerts')}
               </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsPrivacyOpen(true)}
+              className="min-h-[34px] px-2.5 py-1 rounded-lg border border-emerald-500/35 bg-white dark:bg-slate-900 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 text-[11px] font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('الخصوصية', 'Privacy')}</span>
             </button>
             <span className="text-[#6B6251] dark:text-slate-400 tabular-nums" dir="ltr">
               #{activeProfile.remoteLink.circleCode}
@@ -4368,12 +4494,15 @@ export const KidsHifzSection: React.FC = () => {
             </div>
 
             <input
-              type="number"
+              type="text"
               inputMode="numeric"
+              dir="ltr"
+              autoComplete="off"
+              maxLength={3}
               autoFocus
               value={gateInput}
               onChange={(e) => {
-                setGateInput(e.target.value);
+                setGateInput(normalizeNumericDigits(e.target.value).slice(0, 3));
                 setGateError(null);
               }}
               placeholder={t('اكتب الناتج بالأرقام...', 'Enter the answer...')}
@@ -4502,6 +4631,42 @@ export const KidsHifzSection: React.FC = () => {
         onClose={() => setCertificateModal(null)}
         data={certificateModal?.data ?? null}
         initialMode={certificateModal?.initialMode ?? 'certificate'}
+      />
+      <ParentAudioConsentModal
+        isOpen={isParentConsentOpen}
+        childName={displayKidName(activeProfile.name)}
+        onClose={() => setIsParentConsentOpen(false)}
+        onApprove={() => {
+          grantParentAudioConsent();
+          setIsParentConsentOpen(false);
+          void beginVoiceRecordingAfterConsent();
+        }}
+      />
+      <PrivacyCenterModal
+        isOpen={isPrivacyOpen}
+        onClose={() => setIsPrivacyOpen(false)}
+        kidsContext={
+          activeProfile.remoteLink
+            ? {
+                circleCode: activeProfile.remoteLink.circleCode,
+                kidId: activeProfile.remoteLink.kidId,
+                kidName: activeProfile.name,
+                auth: { kidToken: activeProfile.remoteLink.kidToken },
+                onAfterDeleteRecordings: () => {
+                  setRemoteSubmissions([]);
+                },
+                onAfterLeaveCircle: () => {
+                  updateActiveProfile((p) => ({
+                    ...p,
+                    remoteLink: undefined,
+                    lastFeedbackText: undefined,
+                  }));
+                  setRemoteSubmissions([]);
+                },
+              }
+            : null
+        }
+        onLocalDataCleared={() => window.location.reload()}
       />
     </section>
   );

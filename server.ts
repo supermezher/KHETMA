@@ -1237,6 +1237,88 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
     });
   });
 
+  app.delete('/api/kids-circle/:code/submissions/:subId', (req, res) => {
+    const code = normalizeCircleCode(req.params.code);
+    const subId = String(req.params.subId || '').trim();
+    if (!code || !/^[a-zA-Z0-9_-]{1,64}$/.test(subId)) {
+      return res.status(400).json({ success: false, error: 'بيانات الطلب غير صالحة' });
+    }
+    const rateKey = `kids-delete:${getClientIp(req)}:${code}`;
+    const limitCheck = kidsCircleAdminLimiter.check(rateKey);
+    if (!limitCheck.allowed) {
+      return res.status(429).json({
+        success: false,
+        error: `تم تجاوز عدد المحاولات. يرجى الانتظار ${limitCheck.retryAfterSec} ثانية`,
+      });
+    }
+
+    const adminKey = req.body?.adminKey ?? req.get('x-admin-key');
+    const kidId = req.body?.kidId ?? req.query.kidId ?? req.get('x-kid-id');
+    const kidToken = req.body?.kidToken ?? req.get('x-kid-token');
+
+    const result = kidsCircleDb.deleteSubmission(code, subId, {
+      adminKey,
+      kidId,
+      kidToken,
+    });
+    if (!result.ok) {
+      if (result.status === 403) kidsCircleAdminLimiter.recordFailure(rateKey);
+      return res.status(result.status).json({ success: false, error: result.error });
+    }
+    kidsCircleAdminLimiter.reset(rateKey);
+    return res.json({
+      success: true,
+      deletedSubmissionId: result.deletedSubmissionId,
+      audioFilesRemoved: result.audioFilesRemoved,
+    });
+  });
+
+  app.delete('/api/kids-circle/:code/kids/:kidId/data', (req, res) => {
+    const code = normalizeCircleCode(req.params.code);
+    const kidId = String(req.params.kidId || '').trim();
+    if (!code || !/^[a-zA-Z0-9_-]{1,64}$/.test(kidId)) {
+      return res.status(400).json({ success: false, error: 'بيانات الطلب غير صالحة' });
+    }
+    const rateKey = `kids-delete:${getClientIp(req)}:${code}`;
+    const limitCheck = kidsCircleAdminLimiter.check(rateKey);
+    if (!limitCheck.allowed) {
+      return res.status(429).json({
+        success: false,
+        error: `تم تجاوز عدد المحاولات. يرجى الانتظار ${limitCheck.retryAfterSec} ثانية`,
+      });
+    }
+
+    const adminKey = req.body?.adminKey ?? req.get('x-admin-key');
+    const kidToken = req.body?.kidToken ?? req.get('x-kid-token');
+    const removeMember =
+      req.query.removeMember === 'true' || req.body?.removeMember === true;
+
+    const result = kidsCircleDb.deleteKidData(
+      code,
+      kidId,
+      { adminKey, kidToken },
+      { removeMember }
+    );
+    if (!result.ok) {
+      if (result.status === 403) kidsCircleAdminLimiter.recordFailure(rateKey);
+      return res.status(result.status).json({ success: false, error: result.error });
+    }
+    kidsCircleAdminLimiter.reset(rateKey);
+
+    let pushSubscriptionsRemoved = 0;
+    if (result.memberRemoved) {
+      pushSubscriptionsRemoved = kidsPushStore.removeKidSubscriptions(code, kidId).removedCount;
+    }
+
+    return res.json({
+      success: true,
+      deletedSubmissions: result.deletedSubmissions,
+      audioFilesRemoved: result.audioFilesRemoved,
+      memberRemoved: result.memberRemoved,
+      pushSubscriptionsRemoved,
+    });
+  });
+
   // 8b. Web Push VAPID Public Key & Role-Scoped Circle Subscriptions
   app.get('/api/kids-circle/push/vapid-public-key', (_req, res) => {
     return res.json({

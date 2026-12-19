@@ -1046,6 +1046,106 @@ export function createKidsCircleDatabase(customFilePath?: string) {
     return { ok: true, circle, adminKey };
   }
 
+  function deleteSubmission(
+    rawCode: unknown,
+    submissionId: string,
+    auth: { adminKey?: unknown; kidId?: unknown; kidToken?: unknown }
+  ):
+    | { ok: true; deletedSubmissionId: string; audioFilesRemoved: number }
+    | { ok: false; status: number; error: string } {
+    const circle = getCircle(rawCode);
+    if (!circle) return { ok: false, status: 404, error: 'الحلقة غير موجودة' };
+    const idx = circle.submissions.findIndex((s) => s.id === submissionId);
+    if (idx === -1) return { ok: false, status: 404, error: 'التسجيل المطلوب غير موجود' };
+    const sub = circle.submissions[idx];
+
+    const isAdmin = verifySecretHash(auth.adminKey, circle.adminKeyHash);
+    const owningMember =
+      typeof auth.kidId === 'string' && auth.kidId.trim() === sub.kidId
+        ? circle.kids.find((k) => k.kidId === sub.kidId)
+        : null;
+    const isKidOwner = Boolean(
+      owningMember && verifySecretHash(auth.kidToken, owningMember.kidTokenHash)
+    );
+
+    if (!isAdmin && !isKidOwner) {
+      return { ok: false, status: 403, error: 'غير مصرح بحذف هذا التسجيل الصوتي' };
+    }
+
+    let audioFilesRemoved = 0;
+    if (sub.audioId) {
+      audioStore.deleteAudio(circle.circleCode, sub.audioId);
+      audioFilesRemoved += 1;
+    }
+    if (sub.supervisorAudioId) {
+      audioStore.deleteAudio(circle.circleCode, sub.supervisorAudioId);
+      audioFilesRemoved += 1;
+    }
+
+    circle.submissions.splice(idx, 1);
+    circle.updatedAt = new Date().toISOString();
+    saveToDisk();
+    return { ok: true, deletedSubmissionId: sub.id, audioFilesRemoved };
+  }
+
+  function deleteKidData(
+    rawCode: unknown,
+    kidId: string,
+    auth: { adminKey?: unknown; kidToken?: unknown },
+    options?: { removeMember?: boolean }
+  ):
+    | {
+        ok: true;
+        deletedSubmissions: number;
+        audioFilesRemoved: number;
+        memberRemoved: boolean;
+      }
+    | { ok: false; status: number; error: string } {
+    const circle = getCircle(rawCode);
+    if (!circle) return { ok: false, status: 404, error: 'الحلقة غير موجودة' };
+    const cleanKidId = typeof kidId === 'string' ? kidId.trim() : '';
+    const member = circle.kids.find((k) => k.kidId === cleanKidId);
+    if (!member) {
+      return { ok: false, status: 404, error: 'ملف الطفل غير موجود في الحلقة' };
+    }
+
+    const isAdmin = verifySecretHash(auth.adminKey, circle.adminKeyHash);
+    const isKidOwner = verifySecretHash(auth.kidToken, member.kidTokenHash);
+    if (!isAdmin && !isKidOwner) {
+      return { ok: false, status: 403, error: 'غير مصرح بحذف بيانات هذا الطفل' };
+    }
+
+    let deletedSubmissions = 0;
+    let audioFilesRemoved = 0;
+    const keptSubmissions: KidsCircleSubmission[] = [];
+    for (const sub of circle.submissions) {
+      if (sub.kidId === cleanKidId) {
+        if (sub.audioId) {
+          audioStore.deleteAudio(circle.circleCode, sub.audioId);
+          audioFilesRemoved += 1;
+        }
+        if (sub.supervisorAudioId) {
+          audioStore.deleteAudio(circle.circleCode, sub.supervisorAudioId);
+          audioFilesRemoved += 1;
+        }
+        deletedSubmissions += 1;
+      } else {
+        keptSubmissions.push(sub);
+      }
+    }
+    circle.submissions = keptSubmissions;
+
+    let memberRemoved = false;
+    if (options?.removeMember) {
+      circle.kids = circle.kids.filter((k) => k.kidId !== cleanKidId);
+      memberRemoved = true;
+    }
+
+    circle.updatedAt = new Date().toISOString();
+    saveToDisk();
+    return { ok: true, deletedSubmissions, audioFilesRemoved, memberRemoved };
+  }
+
   return {
     createCircle,
     restoreCircleFromSnapshot,
@@ -1064,5 +1164,7 @@ export function createKidsCircleDatabase(customFilePath?: string) {
     attachSubmissionMediaUrls,
     setSubmissionAutoEvaluation,
     reviewSubmission,
+    deleteSubmission,
+    deleteKidData,
   };
 }

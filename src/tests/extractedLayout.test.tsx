@@ -23,6 +23,7 @@ describe('Modular App Shell Components SSR & Accessibility Parity', () => {
           onToggleTheme={() => {}}
           onOpenKhatmaPlanner={() => {}}
           onOpenDockCustomize={() => {}}
+          onOpenPrivacyCenter={() => {}}
         />
       </LanguageProvider>
     );
@@ -103,6 +104,7 @@ describe('Modular App Shell Components SSR & Accessibility Parity', () => {
           onEnterFullScreen={() => {}}
           onOpenKhatmaPlanner={() => {}}
           onOpenDockCustomize={() => {}}
+          onOpenPrivacyCenter={() => {}}
         />
       </LanguageProvider>
     );

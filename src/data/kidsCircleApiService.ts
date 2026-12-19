@@ -471,3 +471,60 @@ export async function reviewKidVoiceSubmissionApi(
   );
   return parseApiJson(res, 'تعذر حفظ تقييم التسميع');
 }
+
+export async function deleteKidSubmissionApi(
+  circleCode: string,
+  submissionId: string,
+  auth: { adminKey?: string; kidId?: string; kidToken?: string }
+): Promise<{
+  success: boolean;
+  deletedSubmissionId: string;
+  audioFilesRemoved: number;
+}> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (auth.adminKey) headers['x-admin-key'] = auth.adminKey;
+  if (auth.kidToken) headers['x-kid-token'] = auth.kidToken;
+  if (auth.kidId) headers['x-kid-id'] = auth.kidId;
+
+  const res = await fetch(
+    `/api/kids-circle/${encodeURIComponent(circleCode)}/submissions/${encodeURIComponent(submissionId)}`,
+    {
+      method: 'DELETE',
+      headers,
+      body: JSON.stringify({
+        ...(auth.kidId ? { kidId: auth.kidId } : {}),
+      }),
+    }
+  );
+  return parseApiJson(res, 'تعذر حذف التسجيل الصوتي');
+}
+
+export async function deleteKidCircleDataApi(
+  circleCode: string,
+  kidId: string,
+  auth: { adminKey?: string; kidToken?: string },
+  options?: { removeMember?: boolean }
+): Promise<{
+  success: boolean;
+  deletedSubmissions: number;
+  audioFilesRemoved: number;
+  memberRemoved: boolean;
+  pushSubscriptionsRemoved: number;
+}> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (auth.adminKey) headers['x-admin-key'] = auth.adminKey;
+  if (auth.kidToken) headers['x-kid-token'] = auth.kidToken;
+
+  const qs = options?.removeMember ? '?removeMember=true' : '';
+  const res = await fetch(
+    `/api/kids-circle/${encodeURIComponent(circleCode)}/kids/${encodeURIComponent(kidId)}/data${qs}`,
+    {
+      method: 'DELETE',
+      headers,
+      body: JSON.stringify({
+        removeMember: Boolean(options?.removeMember),
+      }),
+    }
+  );
+  return parseApiJson(res, 'تعذر حذف بيانات الطفل من الحلقة');
+}

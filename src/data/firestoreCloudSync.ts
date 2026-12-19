@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -897,3 +898,53 @@ export function subscribeCloudKidsCircles(
   );
 }
 
+export async function deleteUserBackupFromCloud(ownerIdRaw: string): Promise<void> {
+  const ownerId = sanitizeDocId(ownerIdRaw, 128);
+  if (!ownerId) {
+    throw new Error('Invalid owner ID for deleting cloud backup');
+  }
+  const docPath = `users/${ownerId}/private/backup`;
+  try {
+    await deleteDoc(doc(db, 'users', ownerId, 'private', 'backup'));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, docPath);
+  }
+}
+
+export async function deleteCloudKidsCircle(circleCodeRaw: string): Promise<{
+  deletedKids: number;
+  deletedSubmissions: number;
+}> {
+  const circleCode = circleCodeRaw.replace(/[^0-9]/g, '').slice(0, 6);
+  if (circleCode.length !== 6) {
+    throw new Error('Invalid circle code for cloud deletion');
+  }
+  const circlePath = `kidsCircles/${circleCode}`;
+  let deletedKids = 0;
+  let deletedSubmissions = 0;
+
+  try {
+    const kidsSnap = await getDocs(
+      query(collection(db, 'kidsCircles', circleCode, 'kids'), limit(50))
+    );
+    const subsSnap = await getDocs(
+      query(collection(db, 'kidsCircles', circleCode, 'submissions'), limit(50))
+    );
+
+    const batch = writeBatch(db);
+    for (const d of kidsSnap.docs) {
+      batch.delete(d.ref);
+      deletedKids += 1;
+    }
+    for (const d of subsSnap.docs) {
+      batch.delete(d.ref);
+      deletedSubmissions += 1;
+    }
+    batch.delete(doc(db, 'kidsCircles', circleCode));
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, circlePath);
+  }
+
+  return { deletedKids, deletedSubmissions };
+}

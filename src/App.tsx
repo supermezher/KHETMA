@@ -32,6 +32,7 @@ import type { JournalNote } from './components/QuranJournal';
 import { QuranReader } from './components/QuranReader';
 import type { JournalNotePayload } from './components/TadabburModal';
 import { AppHeader } from './components/app/AppHeader';
+import { PrivacyCenterModal } from './components/PrivacyCenterModal';
 import { DockCustomizeModal } from './components/app/DockCustomizeModal';
 import {
   LazySectionBoundary,
@@ -160,6 +161,7 @@ function AppContent() {
   // UI Shell Modals & Drawers
   const [isMobileMoreOpen, setIsMobileMoreOpen] = useState<boolean>(false);
   const [isDockCustomizeOpen, setIsDockCustomizeOpen] = useState<boolean>(false);
+  const [isPrivacyCenterOpen, setIsPrivacyCenterOpen] = useState<boolean>(false);
   const [isTajweedLegendOpen, setIsTajweedLegendOpen] = useState<boolean>(false);
   const [isKhatmaPlannerOpen, setIsKhatmaPlannerOpen] = useState<boolean>(false);
   const [isSurahPickerOpen, setIsSurahPickerOpen] = useState<boolean>(false);
@@ -678,6 +680,7 @@ function AppContent() {
             setIsKhatmaPlannerOpen(true);
           }}
           onOpenDockCustomize={() => setIsDockCustomizeOpen(true)}
+          onOpenPrivacyCenter={() => setIsPrivacyCenterOpen(true)}
         />
       )}
 
@@ -1183,6 +1186,7 @@ function AppContent() {
           setIsKhatmaPlannerOpen(true);
         }}
         onOpenDockCustomize={() => setIsDockCustomizeOpen(true)}
+        onOpenPrivacyCenter={() => setIsPrivacyCenterOpen(true)}
       />
 
       <SurahPickerModal
@@ -1363,6 +1367,15 @@ function AppContent() {
         items={navigationDockItems}
         onUpdateOrder={handleUpdateDockOrder}
         onClose={() => setIsDockCustomizeOpen(false)}
+      />
+
+      <PrivacyCenterModal
+        isOpen={isPrivacyCenterOpen}
+        onClose={() => setIsPrivacyCenterOpen(false)}
+        onLocalDataCleared={() => {
+          setJournalNotes([]);
+          window.location.reload();
+        }}
       />
     </div>
   );

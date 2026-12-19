@@ -32,6 +32,7 @@ interface AppHeaderProps {
   onToggleTheme: () => void;
   onOpenKhatmaPlanner: () => void;
   onOpenDockCustomize: () => void;
+  onOpenPrivacyCenter: () => void;
 }
 
 export const AppHeader: React.FC<AppHeaderProps> = ({
@@ -42,6 +43,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   onToggleTheme,
   onOpenKhatmaPlanner,
   onOpenDockCustomize,
+  onOpenPrivacyCenter,
 }) => {
   const { lang, toggleLang, t } = useLanguage();
   const [isDesktopMoreOpen, setIsDesktopMoreOpen] = useState<boolean>(false);
@@ -315,6 +317,25 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                       <div>{t('ترتيب وتخصيص الشريط الدائري', 'Customize Circular Dock')}</div>
                       <div className="text-[10px] text-[#5C5549] dark:text-slate-400 font-normal">
                         {t('رتّب الأقسام المفضلة لتظهر في المقدمة', 'Arrange favorite sections upfront')}
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsDesktopMoreOpen(false);
+                      onOpenPrivacyCenter();
+                    }}
+                    className="w-full min-h-[44px] mt-1 text-start p-2 rounded-xl flex items-center gap-2.5 text-[#1B1A17] dark:text-[#E9E3D3] hover:bg-[#EFE6D1] dark:hover:bg-slate-800/80 transition-colors cursor-pointer text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                  >
+                    <span className="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0 border border-emerald-500/20">
+                      <ShieldCheck className="w-4 h-4" />
+                    </span>
+                    <div>
+                      <div>{t('الخصوصية والتحكم بالبيانات', 'Privacy & Data Center')}</div>
+                      <div className="text-[10px] text-[#5C5549] dark:text-slate-400 font-normal">
+                        {t('موافقة الصوت والتصدير وحذف البيانات', 'Consent, export & deletion')}
                       </div>
                     </div>
                   </button>

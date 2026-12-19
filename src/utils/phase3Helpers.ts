@@ -1,4 +1,4 @@
-import { useEffect, RefObject } from 'react';
+import { useEffect, useRef, RefObject } from 'react';
 import { normalizeArabicText } from './arabicNormalize';
 
 export type RiwayahWordDiffKind = 'same' | 'harakat' | 'variant';
@@ -116,6 +116,9 @@ export function useModalFocusTrap(
   containerRef: RefObject<HTMLElement | null>,
   onClose?: () => void
 ): void {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!isOpen || typeof document === 'undefined') return;
 
@@ -124,6 +127,9 @@ export function useModalFocusTrap(
 
     const focusFirst = () => {
       if (!container) return;
+      if (document.activeElement && container.contains(document.activeElement)) {
+        return;
+      }
       const focusables = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
       if (focusables.length > 0) {
         focusables[0].focus({ preventScroll: true });
@@ -138,10 +144,10 @@ export function useModalFocusTrap(
     const timer = window.setTimeout(focusFirst, 10);
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && onClose) {
+      if (e.key === 'Escape' && onCloseRef.current) {
         e.preventDefault();
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
         return;
       }
 
@@ -177,5 +183,5 @@ export function useModalFocusTrap(
         previouslyFocused.focus({ preventScroll: true });
       }
     };
-  }, [isOpen, containerRef, onClose]);
+  }, [isOpen, containerRef]);
 }

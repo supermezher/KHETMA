@@ -401,10 +401,26 @@ export function createKidsPushStore(
     return { sent, failed, pruned: deadEndpoints.length };
   }
 
+  function removeKidSubscriptions(circleCode: string, kidId: string): { removedCount: number } {
+    const bucket = circles.get(circleCode);
+    const cleanKidId = typeof kidId === 'string' ? kidId.trim() : '';
+    if (!bucket || !cleanKidId || !bucket.kids[cleanKidId]) {
+      return { removedCount: 0 };
+    }
+    const removedCount = bucket.kids[cleanKidId].length;
+    delete bucket.kids[cleanKidId];
+    if (bucket.supervisors.length === 0 && Object.keys(bucket.kids).length === 0) {
+      circles.delete(circleCode);
+    }
+    saveToDisk();
+    return { removedCount };
+  }
+
   return {
     getPublicKey,
     upsertSubscription,
     removeSubscription,
+    removeKidSubscriptions,
     notifyTarget,
   };
 }

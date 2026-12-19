@@ -8,6 +8,8 @@ import {
   createKidProfile,
   generateParentGateChallenge,
   makeAyahKey,
+  normalizeNumericDigits,
+  parseParentGateAnswer,
   recordKidAyahCycle,
   resolveActiveWordIndex,
   sanitizeKidsHifzState,
@@ -133,5 +135,16 @@ describe('kidsHifzStore', () => {
     expect(synced.dailyWird.repeatCount).toBe(5);
     expect(synced.retryRequestedKeys).toEqual(['114:3']);
     expect(synced.remoteLink?.circleTitle).toBe('حلقة النور');
+  });
+
+  it('normalizes and parses multi-digit ASCII, Arabic-Indic, and Persian parent gate answers', () => {
+    expect(normalizeNumericDigits('24')).toBe('24');
+    expect(normalizeNumericDigits('٢٤')).toBe('24');
+    expect(normalizeNumericDigits('۳۶')).toBe('36');
+    expect(normalizeNumericDigits(' ٤ ٨ ')).toBe('48');
+    expect(parseParentGateAnswer('24')).toBe(24);
+    expect(parseParentGateAnswer('٢٤')).toBe(24);
+    expect(parseParentGateAnswer('۳۶')).toBe(36);
+    expect(parseParentGateAnswer('   ')).toBeNull();
   });
 });

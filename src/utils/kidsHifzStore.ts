@@ -479,6 +479,20 @@ export function formatParentGateQuestion(
   return challenge.questionText;
 }
 
+export function normalizeNumericDigits(raw: string): string {
+  return raw
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[^0-9]/g, '');
+}
+
+export function parseParentGateAnswer(raw: string): number | null {
+  const digits = normalizeNumericDigits(raw.trim());
+  if (!digits) return null;
+  const parsed = Number.parseInt(digits, 10);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 export function computeGardenStage(stars: number): {
   stageName: string;
   level: number;
