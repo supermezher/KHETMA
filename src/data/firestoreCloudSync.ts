@@ -4,12 +4,14 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
-  writeBatch,
   where,
+  writeBatch,
+  type Unsubscribe,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import type { PartClaim } from './khatmaApiService';
@@ -18,6 +20,10 @@ import {
   type BayanUserBackup,
   validateAndParseUserBackup,
 } from '../utils/userBackup';
+import {
+  normalizeCloudAudioMime,
+  sanitizeFirestoreAudioMediaUrl,
+} from './firebaseMediaStorage';
 
 export interface CloudKidsCircleSummary {
   circleCode: string;
@@ -58,6 +64,25 @@ export interface CloudKhatmaRoomDetail {
   parts: PartClaim[];
 }
 
+export interface CloudKidsSubmissionSummary {
+  submissionId: string;
+  kidId: string;
+  kidName: string;
+  surahNumber: number;
+  ayahNumber: number;
+  endAyahNumber: number;
+  durationSec: number;
+  status: 'pending' | 'approved' | 'retry';
+  autoAccuracyPercent?: number;
+  autoTranscript?: string;
+  autoMissedCount?: number;
+  supervisorFeedbackText?: string;
+  audioMediaUrl?: string;
+  supervisorAudioMediaUrl?: string;
+  audioMimeType?: string;
+  reviewedAtIso?: string;
+}
+
 export interface CloudKidsCircleDetail {
   circleCode: string;
   title: string;
@@ -74,6 +99,7 @@ export interface CloudKidsCircleDetail {
     masteredAyahKeys: string[];
     completedSurahs: number[];
   }>;
+  submissions: CloudKidsSubmissionSummary[];
 }
 
 const VALID_AVATARS = new Set(['star', 'sprout', 'moon', 'crown', 'book', 'sun']);
@@ -136,7 +162,10 @@ export async function saveKidsCircleToCloud(params: {
     }
   }
 
-  const existingSubsStatusMap = new Map<string, string>();
+  const existingSubsMap = new Map<
+    string,
+    { status: string; audioMediaUrl?: string; supervisorAudioMediaUrl?: string }
+  >();
   for (const sub of boundedSubs) {
     const subId = sanitizeDocId(sub.id, 64);
     if (!subId) continue;
@@ -144,7 +173,15 @@ export async function saveKidsCircleToCloud(params: {
     try {
       const sSnap = await getDoc(doc(db, 'kidsCircles', circleId, 'submissions', subId));
       if (sSnap.exists()) {
-        existingSubsStatusMap.set(subId, String(sSnap.data()?.status || 'pending'));
+        const sData = sSnap.data();
+        existingSubsMap.set(subId, {
+          status: String(sData?.status || 'pending'),
+          audioMediaUrl: typeof sData?.audioMediaUrl === 'string' ? sData.audioMediaUrl : undefined,
+          supervisorAudioMediaUrl:
+            typeof sData?.supervisorAudioMediaUrl === 'string'
+              ? sData.supervisorAudioMediaUrl
+              : undefined,
+        });
       }
     } catch (error) {
       handleFirestoreError(error, OperationType.GET, subPath);
@@ -216,16 +253,20 @@ export async function saveKidsCircleToCloud(params: {
     const subId = sanitizeDocId(sub.id, 64);
     const kidId = sanitizeDocId(sub.kidId, 64);
     if (!subId || !kidId) continue;
-    const existingStatus = existingSubsStatusMap.get(subId);
-    if (existingStatus && existingStatus !== 'pending') {
-      // Terminal review states are immutable under security rules
-      continue;
-    }
+    const existingSub = existingSubsMap.get(subId);
     const subRef = doc(db, 'kidsCircles', circleId, 'submissions', subId);
     const surahNumber = Math.max(1, Math.min(114, Math.round(sub.surahNumber || 1)));
     const ayahNumber = Math.max(1, Math.min(286, Math.round(sub.ayahNumber || 1)));
     const endAyahNumber = Math.max(ayahNumber, Math.min(286, Math.round(sub.endAyahNumber || ayahNumber)));
     const status = sub.status === 'approved' || sub.status === 'retry' ? sub.status : 'pending';
+
+    const safeAudioMediaUrl = sanitizeFirestoreAudioMediaUrl(
+      sub.cloudAudioUrl || sub.audioUrl
+    );
+    const safeSupMediaUrl = sanitizeFirestoreAudioMediaUrl(
+      sub.supervisorCloudAudioUrl || sub.supervisorAudioUrl
+    );
+    const safeAudioMime = normalizeCloudAudioMime(sub.mimeType);
 
     const optionalFields: Record<string, unknown> = {};
     if (sub.autoEvaluation && sub.autoEvaluation.status === 'evaluated') {
@@ -236,8 +277,20 @@ export async function saveKidsCircleToCloud(params: {
     if (typeof sub.supervisorFeedbackText === 'string' && sub.supervisorFeedbackText.trim()) {
       optionalFields.supervisorFeedbackText = sub.supervisorFeedbackText.trim().slice(0, 240);
     }
+    if (safeAudioMediaUrl) {
+      optionalFields.audioMediaUrl = safeAudioMediaUrl;
+    }
+    if (safeSupMediaUrl) {
+      optionalFields.supervisorAudioMediaUrl = safeSupMediaUrl;
+    }
+    if (safeAudioMediaUrl || safeSupMediaUrl) {
+      optionalFields.audioMimeType = safeAudioMime;
+    }
+    if (typeof sub.reviewedAt === 'string' && sub.reviewedAt.trim().length >= 10) {
+      optionalFields.reviewedAtIso = sub.reviewedAt.trim().slice(0, 40);
+    }
 
-    if (!existingStatus) {
+    if (!existingSub) {
       batch.set(subRef, {
         submissionId: subId,
         kidId,
@@ -251,12 +304,26 @@ export async function saveKidsCircleToCloud(params: {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-    } else {
+    } else if (existingSub.status === 'pending') {
       batch.update(subRef, {
         status,
         ...optionalFields,
         updatedAt: serverTimestamp(),
       });
+    } else {
+      // Terminal review states are immutable; only attach new cloud media URLs if needed
+      const mediaPatch: Record<string, unknown> = {};
+      if (safeAudioMediaUrl && safeAudioMediaUrl !== existingSub.audioMediaUrl) {
+        mediaPatch.audioMediaUrl = safeAudioMediaUrl;
+      }
+      if (safeSupMediaUrl && safeSupMediaUrl !== existingSub.supervisorAudioMediaUrl) {
+        mediaPatch.supervisorAudioMediaUrl = safeSupMediaUrl;
+      }
+      if (Object.keys(mediaPatch).length > 0) {
+        mediaPatch.audioMimeType = safeAudioMime;
+        mediaPatch.updatedAt = serverTimestamp();
+        batch.update(subRef, mediaPatch);
+      }
     }
   }
 
@@ -636,13 +703,197 @@ export async function loadCloudKidsCircleDetail(
       };
     });
 
+    const subsSnap = await getDocs(
+      query(collection(db, 'kidsCircles', circleCode, 'submissions'), limit(25))
+    );
+    const submissions: CloudKidsSubmissionSummary[] = subsSnap.docs.map((sDoc) => {
+      const s = sDoc.data();
+      const surahNumber = Math.max(1, Math.min(114, Math.round(Number(s.surahNumber || 1))));
+      const ayahNumber = Math.max(1, Math.min(286, Math.round(Number(s.ayahNumber || 1))));
+      const endAyahNumber = Math.max(ayahNumber, Math.min(286, Math.round(Number(s.endAyahNumber || ayahNumber))));
+      const status: 'pending' | 'approved' | 'retry' =
+        s.status === 'approved' || s.status === 'retry' ? s.status : 'pending';
+      return {
+        submissionId: sanitizeDocId(String(s.submissionId || sDoc.id), 64) || `sub_${sDoc.id}`,
+        kidId: sanitizeDocId(String(s.kidId || ''), 64),
+        kidName: clampString(s.kidName, 40, 'بطل القرآن'),
+        surahNumber,
+        ayahNumber,
+        endAyahNumber,
+        durationSec: Math.max(1, Math.min(180, Math.round(Number(s.durationSec || 5)))),
+        status,
+        ...(typeof s.autoAccuracyPercent === 'number'
+          ? { autoAccuracyPercent: Math.max(0, Math.min(100, Math.round(s.autoAccuracyPercent))) }
+          : {}),
+        ...(typeof s.autoTranscript === 'string' && s.autoTranscript
+          ? { autoTranscript: s.autoTranscript.slice(0, 1200) }
+          : {}),
+        ...(typeof s.autoMissedCount === 'number'
+          ? { autoMissedCount: Math.max(0, Math.min(500, Math.round(s.autoMissedCount))) }
+          : {}),
+        ...(typeof s.supervisorFeedbackText === 'string' && s.supervisorFeedbackText
+          ? { supervisorFeedbackText: s.supervisorFeedbackText.slice(0, 240) }
+          : {}),
+        ...(typeof s.audioMediaUrl === 'string' && sanitizeFirestoreAudioMediaUrl(s.audioMediaUrl)
+          ? { audioMediaUrl: sanitizeFirestoreAudioMediaUrl(s.audioMediaUrl) }
+          : {}),
+        ...(typeof s.supervisorAudioMediaUrl === 'string' &&
+        sanitizeFirestoreAudioMediaUrl(s.supervisorAudioMediaUrl)
+          ? { supervisorAudioMediaUrl: sanitizeFirestoreAudioMediaUrl(s.supervisorAudioMediaUrl) }
+          : {}),
+        ...(typeof s.audioMimeType === 'string'
+          ? { audioMimeType: normalizeCloudAudioMime(s.audioMimeType) }
+          : {}),
+        ...(typeof s.reviewedAtIso === 'string' && s.reviewedAtIso
+          ? { reviewedAtIso: s.reviewedAtIso.slice(0, 40) }
+          : {}),
+      };
+    });
+
     return {
       circleCode,
       title: clampString(cData.title, 80, 'حلقة تحفيظ الصغار'),
       supervisorName: clampString(cData.supervisorName, 60, 'المشرف'),
       kids,
+      submissions,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, circlePath);
   }
 }
+
+export function subscribeCloudKhatmaRooms(
+  ownerId: string,
+  onUpdate: (rooms: CloudKhatmaRoomSummary[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const cleanOwnerId = sanitizeDocId(ownerId, 128);
+  if (!cleanOwnerId) {
+    onUpdate([]);
+    return () => {};
+  }
+
+  const q = query(
+    collection(db, 'khatmaRooms'),
+    where('ownerId', '==', cleanOwnerId),
+    limit(25)
+  );
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: CloudKhatmaRoomSummary[] = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          roomId: String(data.roomId || d.id),
+          ownerId: String(data.ownerId || cleanOwnerId),
+          isPublic: Boolean(data.isPublic),
+          dedicationTitle: String(data.dedicationTitle || 'ختمة جماعية مباركة'),
+          creatorName: String(data.creatorName || 'فاعل خير'),
+          deadlineDays: Number(data.deadlineDays || 7),
+          claimedCount: Number(data.claimedCount || 0),
+          completedCount: Number(data.completedCount || 0),
+          status:
+            data.status === 'archived'
+              ? 'archived'
+              : data.status === 'completed'
+              ? 'completed'
+              : 'active',
+        };
+      });
+      onUpdate(list);
+    },
+    (error) => {
+      onError?.(error);
+    }
+  );
+}
+
+export function subscribeCloudKhatmaRoomParts(
+  roomIdRaw: string,
+  onUpdate: (parts: PartClaim[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const roomId = sanitizeDocId(roomIdRaw, 64);
+  if (!roomId) return () => {};
+
+  const q = query(collection(db, 'khatmaRooms', roomId, 'parts'), limit(30));
+
+  return onSnapshot(
+    q,
+    (partsSnap) => {
+      if (partsSnap.empty) return;
+      const byJuz = new Map<number, PartClaim>();
+      for (const pDoc of partsSnap.docs) {
+        const p = pDoc.data();
+        const juzNumber = Number(p.juzNumber || pDoc.id);
+        if (!Number.isInteger(juzNumber) || juzNumber < 1 || juzNumber > 30) continue;
+        const claimedBy = clampString(p.claimedBy || '', 60, '') || null;
+        byJuz.set(juzNumber, {
+          juzNumber,
+          juzName: clampString(p.juzName, 60, `الجزء ${juzNumber}`),
+          claimedBy,
+          claimedAt: claimedBy ? clampString(p.claimedAt, 40) || undefined : undefined,
+          isCompleted: Boolean(claimedBy && p.isCompleted),
+          surahsCovered: clampString(p.surahsCovered, 120) || undefined,
+        });
+      }
+
+      const parts: PartClaim[] = Array.from({ length: 30 }, (_, idx) => {
+        const juzNumber = idx + 1;
+        return (
+          byJuz.get(juzNumber) || {
+            juzNumber,
+            juzName: `الجزء ${juzNumber}`,
+            claimedBy: null,
+            isCompleted: false,
+          }
+        );
+      });
+      onUpdate(parts);
+    },
+    (error) => {
+      onError?.(error);
+    }
+  );
+}
+
+export function subscribeCloudKidsCircles(
+  ownerId: string,
+  onUpdate: (circles: CloudKidsCircleSummary[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const cleanOwnerId = sanitizeDocId(ownerId, 128);
+  if (!cleanOwnerId) {
+    onUpdate([]);
+    return () => {};
+  }
+
+  const q = query(
+    collection(db, 'kidsCircles'),
+    where('ownerId', '==', cleanOwnerId),
+    limit(20)
+  );
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: CloudKidsCircleSummary[] = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          circleCode: String(data.circleCode || d.id),
+          title: String(data.title || 'حلقة تحفيظ الصغار'),
+          supervisorName: String(data.supervisorName || 'المشرف'),
+          kidsCount: Number(data.kidsCount || 0),
+          status: data.status === 'archived' ? 'archived' : 'active',
+          updatedAtIso: toIsoMaybe(data.updatedAt),
+        };
+      });
+      onUpdate(list);
+    },
+    (error) => {
+      onError?.(error);
+    }
+  );
+}
+

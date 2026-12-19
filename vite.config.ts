@@ -76,6 +76,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          importScripts: ['/push-sw.js'],
           globPatterns: ['**/*.{js,css,html,ico,png,jpg,webp,svg,woff,woff2}'],
           globIgnores: ['**/nature_*', '**/og-image.jpg'],
           runtimeCaching: [

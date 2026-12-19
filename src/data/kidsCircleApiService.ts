@@ -35,12 +35,18 @@ export interface RemoteVoiceSubmission {
   ayahNumber: number;
   endAyahNumber?: number;
   expectedAyahText?: string;
-  audioDataUrl: string;
+  audioId?: string;
+  audioUrl?: string;
+  cloudAudioUrl?: string;
+  audioDataUrl?: string;
   mimeType: string;
   durationSec: number;
   status: 'pending' | 'approved' | 'retry';
   autoEvaluation?: RemoteSubmissionAutoEval;
   supervisorFeedbackText?: string;
+  supervisorAudioId?: string;
+  supervisorAudioUrl?: string;
+  supervisorCloudAudioUrl?: string;
   supervisorAudioDataUrl?: string;
   createdAt: string;
   reviewedAt?: string;
@@ -211,6 +217,24 @@ export async function restoreRemoteKidsCircleApi(input: {
     repeatCount: 3 | 5 | 7;
     masteredAyahKeys: string[];
     completedSurahs: number[];
+  }>;
+  submissions?: Array<{
+    submissionId: string;
+    kidId: string;
+    kidName: string;
+    surahNumber: number;
+    ayahNumber: number;
+    endAyahNumber: number;
+    durationSec: number;
+    status: 'pending' | 'approved' | 'retry';
+    autoAccuracyPercent?: number;
+    autoTranscript?: string;
+    autoMissedCount?: number;
+    supervisorFeedbackText?: string;
+    audioMediaUrl?: string;
+    supervisorAudioMediaUrl?: string;
+    audioMimeType?: string;
+    reviewedAtIso?: string;
   }>;
 }): Promise<{
   success: boolean;
@@ -386,6 +410,35 @@ export async function evaluateKidVoiceSubmissionApi(
     }
   );
   return parseApiJson(res, 'تعذر تشغيل التحليل الآلي للتلاوة');
+}
+
+export async function attachRemoteSubmissionMediaApi(
+  circleCode: string,
+  adminKey: string,
+  submissionId: string,
+  mediaPatch: {
+    cloudAudioUrl?: string;
+    supervisorCloudAudioUrl?: string;
+  }
+): Promise<{
+  success: boolean;
+  submission: RemoteVoiceSubmission;
+}> {
+  const res = await fetch(
+    `/api/kids-circle/${encodeURIComponent(circleCode)}/submissions/${encodeURIComponent(submissionId)}/media`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-admin-key': adminKey,
+      },
+      body: JSON.stringify({
+        adminKey,
+        ...mediaPatch,
+      }),
+    }
+  );
+  return parseApiJson(res, 'تعذر ربط رابط التسجيل السحابي');
 }
 
 export async function reviewKidVoiceSubmissionApi(

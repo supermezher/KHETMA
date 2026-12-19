@@ -69,9 +69,14 @@ describe('Firestore Security Rules & Blueprint Invariants (Phase 0 TDD)', () => 
 
     // 11. Terminal states locked unless isAdmin()
     expect(RULES_TEXT).toContain("existing().status != 'archived' || isAdmin()");
-    expect(RULES_TEXT).toContain("existing().status == 'pending' || isAdmin()");
+    expect(RULES_TEXT).toContain("existing().status == 'pending' &&");
 
     // 12. Admin escalation restricted to existing admins
     expect(RULES_TEXT).toMatch(/match \/admins\/\{adminUid\}[\s\S]*allow create:[\s\S]*isAdmin\(\);/);
+
+    // 13. Audio media references disallow inline data:/javascript: blobs
+    expect(RULES_TEXT).toContain('isValidAudioMediaUrl');
+    expect(RULES_TEXT).toContain("!url.matches('^data:.*')");
+    expect(RULES_TEXT).toContain('url.size() <= 512');
   });
 });

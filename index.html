@@ -6,10 +6,14 @@
     <script src="/theme-init.js"></script>
     <title>بيان — مصحف وقف بالرسم العثماني</title>
     <meta name="description" content="مصحف رقمي وقفي مجاني بالرسم العثماني وألوان التجويد والتفسير الميسر والحفظ والختمات." />
+    <meta name="robots" content="index, follow" />
     <meta property="og:title" content="بيان — مصحف وقف بالرسم العثماني" />
     <meta property="og:description" content="مصحف رقمي وقفي مجاني بالرسم العثماني، الروايات القرآنية، التجويد الملون، التفسير، والحفظ والختمات." />
     <meta property="og:site_name" content="بيان — مصحف وقف" />
     <meta property="og:type" content="website" />
+    <meta property="og:locale" content="ar_SA" />
+    <meta property="og:locale:alternate" content="en_US" />
+    <meta property="og:url" content="/" />
     <meta property="og:image" content="/og-image.jpg" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
@@ -26,11 +30,28 @@
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Amiri+Quran&family=Amiri:wght@400;700&family=Cairo:wght@400;500;600;700&family=Harmattan:wght@400;700&family=Lateef:wght@400;700&family=Noto+Naskh+Arabic:wght@400;500;600;700&family=Reem+Kufi:wght@500;600;700&family=Scheherazade+New:wght@400;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Amiri+Quran&family=Amiri:wght@400;700&family=Cairo:wght@400;500;600;700&family=Noto+Naskh+Arabic:wght@400;500;600;700&family=Reem+Kufi:wght@500;600;700&display=swap" rel="stylesheet">
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "بيان | مصحف وقف ذكي",
+        "alternateName": "Bayan Quran",
+        "description": "تطبيق قرآن كريم وقفي متكامل بالرسم العثماني، التجويد الملون، الروايات القرآنية، الختمات الجماعية، ومساعد التدبر والحفظ.",
+        "applicationCategory": "EducationalApplication",
+        "operatingSystem": "Any",
+        "inLanguage": ["ar", "en"],
+        "isAccessibleForFree": true,
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      }
+    </script>
   </head>
   <body class="bg-[#F6EFDD] text-[#1B1A17] dark:bg-[#10161f] dark:text-[#e9e3d3] selection:bg-[#D9B45A]/30 selection:text-[#1B1A17] dark:selection:text-[#f6efdd] antialiased transition-colors duration-200">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-

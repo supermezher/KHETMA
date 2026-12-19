@@ -38,6 +38,8 @@ import {
   CloudUpload,
   LogIn,
   Download,
+  Bell,
+  BellOff,
 } from 'lucide-react';
 import { SURAHS_LIST, getSurahDisplayName, getSurahFullTitle } from '../data/quranMetadata';
 import {
@@ -99,6 +101,7 @@ import {
   RemoteCircleSupervisorSession,
   RemoteKidsMember,
   RemoteVoiceSubmission,
+  attachRemoteSubmissionMediaApi,
   blobToDataUrl,
   createRemoteKidsCircleApi,
   evaluateKidVoiceSubmissionApi,
@@ -121,7 +124,24 @@ import {
   loadCloudKidsCircleDetail,
   loadCloudKidsCircles,
   saveKidsCircleToCloud,
+  subscribeCloudKidsCircles,
 } from '../data/firestoreCloudSync';
+import {
+  isHttpsFirebaseOrMediaUrl,
+  tryUploadKidsAudioToCloudStorage,
+} from '../data/firebaseMediaStorage';
+import { CircleSupervisorAnalytics } from './CircleSupervisorAnalytics';
+import { KidsCertificateModal } from './KidsCertificateModal';
+import {
+  getSavedCirclePushEndpoint,
+  subscribeCirclePush,
+  unsubscribeCirclePush,
+} from '../data/kidsPushService';
+import type { KidPerformanceRow } from '../utils/circleAnalytics';
+import type {
+  KidsCertificateInput,
+  KidsCertificateMode,
+} from '../utils/kidsCertificateBuilder';
 
 type PromptPhase = 'idle' | 'listening' | 'repeating' | 'celebrating';
 
@@ -269,10 +289,110 @@ export const KidsHifzSection: React.FC = () => {
   const [supervisorAudioDraftMap, setSupervisorAudioDraftMap] = useState<Record<string, string>>({});
   const [reviewingSubId, setReviewingSubId] = useState<string | null>(null);
   const [evaluatingSubId, setEvaluatingSubId] = useState<string | null>(null);
+  const [certificateModal, setCertificateModal] = useState<{
+    data: KidsCertificateInput;
+    initialMode: KidsCertificateMode;
+  } | null>(null);
+  const [supPushEnabled, setSupPushEnabled] = useState<boolean>(false);
+  const [supPushBusy, setSupPushBusy] = useState<boolean>(false);
+  const [kidPushEnabled, setKidPushEnabled] = useState<boolean>(false);
+  const [kidPushBusy, setKidPushBusy] = useState<boolean>(false);
+  const [pushNotice, setPushNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!supervisorSession) {
+      setSupPushEnabled(false);
+      return;
+    }
+    setSupPushEnabled(Boolean(getSavedCirclePushEndpoint(supervisorSession.circleCode, 'supervisor')));
+  }, [supervisorSession?.circleCode]);
+
+  useEffect(() => {
+    const link = activeProfile.remoteLink;
+    if (!link) {
+      setKidPushEnabled(false);
+      return;
+    }
+    setKidPushEnabled(Boolean(getSavedCirclePushEndpoint(link.circleCode, 'kid', link.kidId)));
+  }, [activeProfile.remoteLink?.circleCode, activeProfile.remoteLink?.kidId]);
+
+  const handleToggleSupervisorPush = async () => {
+    if (!supervisorSession || supPushBusy) return;
+    setSupPushBusy(true);
+    setPushNotice(null);
+    if (supPushEnabled) {
+      const res = await unsubscribeCirclePush({
+        circleCode: supervisorSession.circleCode,
+        role: 'supervisor',
+        adminKey: supervisorSession.adminKey,
+      });
+      setSupPushEnabled(false);
+      setPushNotice(
+        res.ok
+          ? { tone: 'ok', text: t('تم إيقاف تنبيهات الحلقة على هذا الجهاز.', 'Circle alerts turned off on this device.') }
+          : { tone: 'err', text: res.error }
+      );
+    } else {
+      const res = await subscribeCirclePush({
+        circleCode: supervisorSession.circleCode,
+        role: 'supervisor',
+        adminKey: supervisorSession.adminKey,
+      });
+      if (res.ok) {
+        setSupPushEnabled(true);
+        setPushNotice({
+          tone: 'ok',
+          text: t('تم تفعيل التنبيهات الفورية عند وصول تسميع جديد.', 'Background alerts enabled for new voice submissions.'),
+        });
+      } else {
+        setPushNotice({ tone: 'err', text: res.error });
+      }
+    }
+    setSupPushBusy(false);
+  };
+
+  const handleToggleKidPush = async () => {
+    const link = activeProfile.remoteLink;
+    if (!link || kidPushBusy) return;
+    setKidPushBusy(true);
+    setPushNotice(null);
+    if (kidPushEnabled) {
+      const res = await unsubscribeCirclePush({
+        circleCode: link.circleCode,
+        role: 'kid',
+        kidId: link.kidId,
+        kidToken: link.kidToken,
+      });
+      setKidPushEnabled(false);
+      setPushNotice(
+        res.ok
+          ? { tone: 'ok', text: t('تم إيقاف تنبيهات الحلقة.', 'Circle alerts turned off.') }
+          : { tone: 'err', text: res.error }
+      );
+    } else {
+      const res = await subscribeCirclePush({
+        circleCode: link.circleCode,
+        role: 'kid',
+        kidId: link.kidId,
+        kidToken: link.kidToken,
+      });
+      if (res.ok) {
+        setKidPushEnabled(true);
+        setPushNotice({
+          tone: 'ok',
+          text: t('تم تفعيل التنبيهات الفورية لاعتماد التلاوات والأوراد الجديدة.', 'Instant alerts enabled for reviews and new Wird assignments.'),
+        });
+      } else {
+        setPushNotice({ tone: 'err', text: res.error });
+      }
+    }
+    setKidPushBusy(false);
+  };
 
   // Firebase Cloud Persistence for Supervisor Circles
   const {
     user: cloudUser,
+    authReady: isCloudAuthReady,
     isSigningIn: isCloudSigningIn,
     authError: cloudAuthError,
     signInWithGoogle,
@@ -445,24 +565,21 @@ export const KidsHifzSection: React.FC = () => {
     }
   };
 
-  // Load cloud-saved Kids Circles when supervisor signs in with Google
+  // Live real-time cloud-saved Kids Circles when supervisor signs in with Google
   useEffect(() => {
-    if (!cloudUser) {
+    if (!isCloudAuthReady || !cloudUser || !cloudUser.emailVerified) {
       setCloudCircles([]);
       return;
     }
-    let cancelled = false;
-    void loadCloudKidsCircles(cloudUser.uid)
-      .then((list) => {
-        if (!cancelled) setCloudCircles(list);
-      })
-      .catch(() => {
+    const unsubscribe = subscribeCloudKidsCircles(
+      cloudUser.uid,
+      (list) => setCloudCircles(list),
+      () => {
         // Non-fatal if offline
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [cloudUser]);
+      }
+    );
+    return () => unsubscribe();
+  }, [isCloudAuthReady, cloudUser]);
 
   const handleSyncActiveCircleToCloud = async (
     targetSession?: RemoteCircleSupervisorSession | null,
@@ -475,20 +592,92 @@ export const KidsHifzSection: React.FC = () => {
     setCloudSyncNotice(null);
     setRemoteError(null);
     try {
+      const sourceSubs = subsOverride ?? remoteSubmissions;
+      const syncedSubs: RemoteVoiceSubmission[] = [];
+      let mediaUrlsAttached = false;
+
+      for (const sub of sourceSubs.slice(0, 25)) {
+        let nextSub = sub;
+        const kidSrc = sub.cloudAudioUrl || sub.audioUrl || sub.audioDataUrl;
+        const supSrc =
+          sub.supervisorCloudAudioUrl ||
+          sub.supervisorAudioUrl ||
+          sub.supervisorAudioDataUrl;
+
+        const mediaPatch: {
+          cloudAudioUrl?: string;
+          supervisorCloudAudioUrl?: string;
+        } = {};
+
+        if (kidSrc && !isHttpsFirebaseOrMediaUrl(sub.cloudAudioUrl)) {
+          const uploadedKid = await tryUploadKidsAudioToCloudStorage({
+            circleCode: sess.circleCode,
+            submissionId: sub.id,
+            kind: 'kid',
+            sourceUrl: kidSrc,
+            mimeType: sub.mimeType,
+          });
+          if (uploadedKid.ok) {
+            mediaPatch.cloudAudioUrl = uploadedKid.downloadUrl;
+          }
+        }
+
+        if (supSrc && !isHttpsFirebaseOrMediaUrl(sub.supervisorCloudAudioUrl)) {
+          const uploadedSup = await tryUploadKidsAudioToCloudStorage({
+            circleCode: sess.circleCode,
+            submissionId: sub.id,
+            kind: 'supervisor',
+            sourceUrl: supSrc,
+            mimeType: sub.mimeType,
+          });
+          if (uploadedSup.ok) {
+            mediaPatch.supervisorCloudAudioUrl = uploadedSup.downloadUrl;
+          }
+        }
+
+        if (mediaPatch.cloudAudioUrl || mediaPatch.supervisorCloudAudioUrl) {
+          try {
+            const attached = await attachRemoteSubmissionMediaApi(
+              sess.circleCode,
+              sess.adminKey,
+              sub.id,
+              mediaPatch
+            );
+            nextSub = attached.submission;
+            mediaUrlsAttached = true;
+          } catch {
+            nextSub = {
+              ...sub,
+              ...(mediaPatch.cloudAudioUrl
+                ? { cloudAudioUrl: mediaPatch.cloudAudioUrl }
+                : {}),
+              ...(mediaPatch.supervisorCloudAudioUrl
+                ? { supervisorCloudAudioUrl: mediaPatch.supervisorCloudAudioUrl }
+                : {}),
+            };
+          }
+        }
+        syncedSubs.push(nextSub);
+      }
+
+      if (mediaUrlsAttached && !subsOverride) {
+        setRemoteSubmissions(syncedSubs);
+      }
+
       await saveKidsCircleToCloud({
         ownerId: cloudUser.uid,
         circleCode: sess.circleCode,
         title: sess.title,
         supervisorName: sess.supervisorName,
         kids: kidsOverride ?? remoteCircleKids,
-        submissions: subsOverride ?? remoteSubmissions,
+        submissions: syncedSubs,
       });
       const updatedList = await loadCloudKidsCircles(cloudUser.uid);
       setCloudCircles(updatedList);
       setCloudSyncNotice(
         tr(
-          `تم حفظ حلقة «${sess.title}» (${sess.circleCode}) في السحابة الدائمة بنجاح.`,
-          `Saved "${sess.title}" (${sess.circleCode}) to cloud storage.`
+          `تم حفظ حلقة «${sess.title}» (${sess.circleCode}) وتسجيلاتها الصوتية في السحابة الدائمة بنجاح.`,
+          `Saved "${sess.title}" (${sess.circleCode}) and its audio links to cloud storage.`
         )
       );
     } catch {
@@ -540,6 +729,7 @@ export const KidsHifzSection: React.FC = () => {
           title: detail.title,
           supervisorName: detail.supervisorName,
           kids: detail.kids,
+          submissions: detail.submissions,
         });
         const sess: RemoteCircleSupervisorSession = {
           circleCode: restored.circleCode,
@@ -1425,7 +1615,8 @@ export const KidsHifzSection: React.FC = () => {
     recAudio.play().catch(() => setIsPlayingRecorded(false));
   };
 
-  const handlePlayRemoteAudioUrl = (audioId: string, srcUrl: string) => {
+  const handlePlayRemoteAudioUrl = (audioId: string, srcUrl?: string) => {
+    if (!srcUrl) return;
     if (playingRemoteAudioId === audioId && remoteAudioRef.current) {
       remoteAudioRef.current.pause();
       setPlayingRemoteAudioId(null);
@@ -2245,6 +2436,29 @@ export const KidsHifzSection: React.FC = () => {
 
                       <button
                         type="button"
+                        disabled={supPushBusy}
+                        aria-pressed={supPushEnabled}
+                        onClick={() => void handleToggleSupervisorPush()}
+                        className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                          supPushEnabled
+                            ? 'bg-emerald-700 hover:bg-emerald-800 border-emerald-600 text-white'
+                            : 'bg-white dark:bg-slate-900 hover:bg-[#F3E9D2] dark:hover:bg-slate-800 border-[#D9B45A]/30 dark:border-slate-700 text-[#1B1A17] dark:text-slate-200'
+                        }`}
+                      >
+                        {supPushEnabled ? (
+                          <Bell className="w-4 h-4 shrink-0" />
+                        ) : (
+                          <BellOff className="w-4 h-4 shrink-0" />
+                        )}
+                        <span>
+                          {supPushEnabled
+                            ? t('التنبيهات مفعّلة', 'Alerts On')
+                            : t('تفعيل التنبيهات', 'Enable Alerts')}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() => refreshSupervisorCircle(supervisorSession, false)}
                         className="min-h-[44px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-[#F3E9D2] dark:hover:bg-slate-800 border border-[#D9B45A]/30 dark:border-slate-700 text-xs font-bold text-[#1B1A17] dark:text-slate-200 flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
                       >
@@ -2267,6 +2481,17 @@ export const KidsHifzSection: React.FC = () => {
                       </button>
                     </div>
                   </div>
+                  {pushNotice && (
+                    <p
+                      className={`text-xs font-semibold ${
+                        pushNotice.tone === 'ok'
+                          ? 'text-emerald-700 dark:text-emerald-300'
+                          : 'text-rose-700 dark:text-rose-300'
+                      }`}
+                    >
+                      {pushNotice.text}
+                    </p>
+                  )}
 
                   {/* Copyable Invite Links */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[#D9B45A]/20 dark:border-slate-800/80">
@@ -2307,6 +2532,37 @@ export const KidsHifzSection: React.FC = () => {
                     </button>
                   </div>
                 </div>
+
+                {/* Advanced Circle Supervisor Analytics Dashboard */}
+                <CircleSupervisorAnalytics
+                  circleTitle={supervisorSession.title}
+                  circleCode={supervisorSession.circleCode}
+                  kids={remoteCircleKids}
+                  submissions={remoteSubmissions}
+                  selectedKidId={selectedRemoteKidId}
+                  onSelectKid={(kidId) => setSelectedRemoteKidId(kidId)}
+                  onIssueCertificate={(row: KidPerformanceRow, mode: KidsCertificateMode) => {
+                    const member = remoteCircleKids.find((k) => k.kidId === row.kidId);
+                    setCertificateModal({
+                      initialMode: mode,
+                      data: {
+                        childName: displayKidName(row.name),
+                        stars: row.stars,
+                        masteredCount: row.masteredCount,
+                        completedSurahs: member?.completedSurahs ?? [],
+                        currentWird: row.dailyWird,
+                        circleTitle: supervisorSession.title,
+                        circleCode: supervisorSession.circleCode,
+                        submissionsCount: row.submissionsCount,
+                        approvedCount: row.approvedCount,
+                        pendingCount: row.pendingCount,
+                        avgAutoAccuracyPercent: row.avgAutoAccuracyPercent,
+                        totalRecitedMinutes:
+                          Math.round((row.totalRecitedSeconds / 60) * 10) / 10,
+                      },
+                    });
+                  }}
+                />
 
                 {/* Remote Kids List + Remote Wird Push */}
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -2375,8 +2631,57 @@ export const KidsHifzSection: React.FC = () => {
 
                     {selectedRemoteKid && (
                       <div className="pt-4 border-t border-[#D9B45A]/20 dark:border-slate-800 space-y-3">
-                        <div className="text-xs font-bold text-[#8A6418] dark:text-[#D9B45A]">
-                          {t(`إرسال ورد جديد لجهاز: ${displayKidName(selectedRemoteKid.name)}`, `Send New Wird to: ${displayKidName(selectedRemoteKid.name)}`)}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-xs font-bold text-[#8A6418] dark:text-[#D9B45A]">
+                            {t(`إرسال ورد جديد لجهاز: ${displayKidName(selectedRemoteKid.name)}`, `Send New Wird to: ${displayKidName(selectedRemoteKid.name)}`)}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const kSubs = remoteSubmissions.filter((s) => s.kidId === selectedRemoteKid.kidId);
+                              const approvedCount = kSubs.filter((s) => s.status === 'approved').length;
+                              const pendingCount = kSubs.filter((s) => s.status === 'pending').length;
+                              const evaluated = kSubs.filter(
+                                (s) =>
+                                  s.autoEvaluation?.status === 'evaluated' &&
+                                  typeof s.autoEvaluation.accuracyPercent === 'number'
+                              );
+                              const avgAcc =
+                                evaluated.length > 0
+                                  ? Math.round(
+                                      evaluated.reduce(
+                                        (sum, s) => sum + (s.autoEvaluation?.accuracyPercent || 0),
+                                        0
+                                      ) / evaluated.length
+                                    )
+                                  : null;
+                              const totalSec = kSubs.reduce(
+                                (sum, s) => sum + Math.max(0, Number(s.durationSec) || 0),
+                                0
+                              );
+                              setCertificateModal({
+                                initialMode: 'progress_report',
+                                data: {
+                                  childName: displayKidName(selectedRemoteKid.name),
+                                  stars: selectedRemoteKid.stars,
+                                  masteredCount: selectedRemoteKid.masteredAyahKeys.length,
+                                  completedSurahs: selectedRemoteKid.completedSurahs,
+                                  currentWird: selectedRemoteKid.dailyWird,
+                                  circleTitle: supervisorSession.title,
+                                  circleCode: supervisorSession.circleCode,
+                                  submissionsCount: kSubs.length,
+                                  approvedCount,
+                                  pendingCount,
+                                  avgAutoAccuracyPercent: avgAcc,
+                                  totalRecitedMinutes: Math.round((totalSec / 60) * 10) / 10,
+                                },
+                              });
+                            }}
+                            className="min-h-[34px] px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-[#F3E9D2] dark:hover:bg-slate-800 border border-[#D9B45A]/30 dark:border-slate-700 text-[11px] font-bold text-[#8A6418] dark:text-[#D9B45A] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                          >
+                            <Award className="w-3.5 h-3.5 shrink-0" />
+                            <span>{t('شهادة / تقرير لولي الأمر', 'Certificate / Report')}</span>
+                          </button>
                         </div>
 
                         <select
@@ -2625,14 +2930,21 @@ export const KidsHifzSection: React.FC = () => {
                                     </span>
                                   </button>
 
-                                  <button
-                                    type="button"
-                                    onClick={() => handlePlayRemoteAudioUrl(sub.id, sub.audioDataUrl)}
-                                    className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#D9B45A] text-[#1B1A17] text-xs font-bold flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
-                                  >
-                                    {isPlayingClip ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                                    <span>{isPlayingClip ? t('إيقاف', 'Stop') : t('استماع', 'Listen')}</span>
-                                  </button>
+                                  {(() => {
+                                    const clipSrc =
+                                      sub.audioUrl || sub.cloudAudioUrl || sub.audioDataUrl;
+                                    return (
+                                      <button
+                                        type="button"
+                                        disabled={!clipSrc}
+                                        onClick={() => handlePlayRemoteAudioUrl(sub.id, clipSrc)}
+                                        className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#D9B45A] text-[#1B1A17] text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                                      >
+                                        {isPlayingClip ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                                        <span>{isPlayingClip ? t('إيقاف', 'Stop') : t('استماع', 'Listen')}</span>
+                                      </button>
+                                    );
+                                  })()}
                                 </div>
                               </div>
 
@@ -2775,14 +3087,36 @@ export const KidsHifzSection: React.FC = () => {
           >
         {/* Kid Profiles Switcher & Creator */}
         <div className="rounded-2xl bg-[#FBF7EE] dark:bg-[#10161f] border border-[#D9B45A]/30 dark:border-slate-800 p-4 sm:p-6 space-y-4">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-base font-bold text-[#1B1A17] dark:text-[#F6EFDD] flex items-center gap-2">
               <Users className="w-4 h-4 text-[#8A6418] dark:text-[#D9B45A]" />
               <span>{t('ملفات الأطفال على هذا الجهاز', 'Child Profiles on This Device')}</span>
             </h2>
-            <span className="text-xs text-[#6B6251] dark:text-slate-400 tabular-nums">
-              {t(`${toArabicIndic(state.profiles.length)} ملفات`, `${state.profiles.length} ${state.profiles.length === 1 ? 'profile' : 'profiles'}`)}
-            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setCertificateModal({
+                    initialMode: 'certificate',
+                    data: {
+                      childName: displayKidName(activeProfile.name),
+                      stars: activeProfile.stars,
+                      masteredCount: activeProfile.masteredAyahKeys.length,
+                      completedSurahs: activeProfile.completedSurahs,
+                      currentWird: activeProfile.dailyWird,
+                      circleCode: activeProfile.remoteLink?.circleCode,
+                    },
+                  })
+                }
+                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-[#F3E9D2] dark:hover:bg-slate-800 border border-[#D9B45A]/30 dark:border-slate-700 text-xs font-bold text-[#8A6418] dark:text-[#D9B45A] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+              >
+                <Award className="w-3.5 h-3.5 shrink-0" />
+                <span>{t('شهادة وتقرير الطفل', 'Child Card')}</span>
+              </button>
+              <span className="text-xs text-[#6B6251] dark:text-slate-400 tabular-nums">
+                {t(`${toArabicIndic(state.profiles.length)} ملفات`, `${state.profiles.length} ${state.profiles.length === 1 ? 'profile' : 'profiles'}`)}
+              </span>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -3200,6 +3534,12 @@ export const KidsHifzSection: React.FC = () => {
         </div>
         </div>
         )}
+        <KidsCertificateModal
+          isOpen={Boolean(certificateModal)}
+          onClose={() => setCertificateModal(null)}
+          data={certificateModal?.data ?? null}
+          initialMode={certificateModal?.initialMode ?? 'certificate'}
+        />
       </section>
     );
   }
@@ -3360,9 +3700,44 @@ export const KidsHifzSection: React.FC = () => {
               </>
             )}
           </div>
-          <span className="text-[#6B6251] dark:text-slate-400 tabular-nums" dir="ltr">
-            #{activeProfile.remoteLink.circleCode}
-          </span>
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              disabled={kidPushBusy}
+              aria-pressed={kidPushEnabled}
+              onClick={() => void handleToggleKidPush()}
+              className={`min-h-[34px] px-3 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+                kidPushEnabled
+                  ? 'bg-emerald-700 hover:bg-emerald-800 border-emerald-600 text-white'
+                  : 'bg-white dark:bg-slate-900 hover:bg-[#F3E9D2] dark:hover:bg-slate-800 border-[#D9B45A]/30 dark:border-slate-700 text-[#1B1A17] dark:text-slate-200'
+              }`}
+            >
+              {kidPushEnabled ? (
+                <Bell className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <BellOff className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>
+                {kidPushEnabled
+                  ? t('التنبيهات مفعّلة', 'Alerts On')
+                  : t('تفعيل التنبيهات', 'Enable Alerts')}
+              </span>
+            </button>
+            <span className="text-[#6B6251] dark:text-slate-400 tabular-nums" dir="ltr">
+              #{activeProfile.remoteLink.circleCode}
+            </span>
+          </div>
+          {pushNotice && (
+            <p
+              className={`w-full text-[11px] font-semibold ${
+                pushNotice.tone === 'ok'
+                  ? 'text-emerald-700 dark:text-emerald-300'
+                  : 'text-rose-700 dark:text-rose-300'
+              }`}
+            >
+              {pushNotice.text}
+            </p>
+          )}
         </div>
       )}
 
@@ -3819,25 +4194,32 @@ export const KidsHifzSection: React.FC = () => {
                     </span>
                   </div>
 
-                  {latestSub.supervisorAudioDataUrl && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handlePlayRemoteAudioUrl(
-                          `sup-${latestSub.id}`,
-                          latestSub.supervisorAudioDataUrl!
-                        )
-                      }
-                      className="min-h-[44px] px-4 py-2 rounded-xl bg-[#D9B45A] text-[#1B1A17] text-xs font-bold flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
-                    >
-                      {isPlayingSupAudio ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                      <span>
-                        {isPlayingSupAudio
-                          ? t('إيقاف رسالة المشرف', 'Stop Feedback')
-                          : t('اسمع تشجيع المشرف', 'Hear Encouragement')}
-                      </span>
-                    </button>
-                  )}
+                  {(() => {
+                    const supAudioSrc =
+                      latestSub.supervisorAudioUrl ||
+                      latestSub.supervisorCloudAudioUrl ||
+                      latestSub.supervisorAudioDataUrl;
+                    if (!supAudioSrc) return null;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handlePlayRemoteAudioUrl(
+                            `sup-${latestSub.id}`,
+                            supAudioSrc
+                          )
+                        }
+                        className="min-h-[44px] px-4 py-2 rounded-xl bg-[#D9B45A] text-[#1B1A17] text-xs font-bold flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                      >
+                        {isPlayingSupAudio ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                        <span>
+                          {isPlayingSupAudio
+                            ? t('إيقاف رسالة المشرف', 'Stop Feedback')
+                            : t('اسمع تشجيع المشرف', 'Hear Encouragement')}
+                        </span>
+                      </button>
+                    );
+                  })()}
                 </div>
 
                 {latestSub.supervisorFeedbackText && (
@@ -3920,6 +4302,28 @@ export const KidsHifzSection: React.FC = () => {
                 })}
               </div>
             )}
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() =>
+                  setCertificateModal({
+                    initialMode: activeProfile.completedSurahs.length > 0 ? 'certificate' : 'progress_report',
+                    data: {
+                      childName: displayKidName(activeProfile.name),
+                      stars: activeProfile.stars,
+                      masteredCount: activeProfile.masteredAyahKeys.length,
+                      completedSurahs: activeProfile.completedSurahs,
+                      currentWird: activeProfile.dailyWird,
+                      circleCode: activeProfile.remoteLink?.circleCode,
+                    },
+                  })
+                }
+                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-[#F3E9D2] dark:hover:bg-slate-800 border border-[#D9B45A]/30 dark:border-slate-700 text-xs font-bold text-[#8A6418] dark:text-[#D9B45A] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+              >
+                <Award className="w-3.5 h-3.5 shrink-0" />
+                <span>{t('شهادتي وتقرير إنجازي', 'My Certificate & Report')}</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -4093,6 +4497,12 @@ export const KidsHifzSection: React.FC = () => {
           </form>
         </div>
       )}
+      <KidsCertificateModal
+        isOpen={Boolean(certificateModal)}
+        onClose={() => setCertificateModal(null)}
+        data={certificateModal?.data ?? null}
+        initialMode={certificateModal?.initialMode ?? 'certificate'}
+      />
     </section>
   );
 };

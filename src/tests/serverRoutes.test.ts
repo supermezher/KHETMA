@@ -430,7 +430,7 @@ describe('Cross-browser Smart Voice transcription API & validation', () => {
     });
     expect(dupRoomRes.status).toBe(409);
 
-    // Restore Kids Hifz Circle from snapshot
+    // Restore Kids Hifz Circle from snapshot (including persisted submissions & cloud audio URL)
     const restoreCircleRes = await fetch(`${baseUrl}/api/kids-circle/restore`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -452,6 +452,22 @@ describe('Cross-browser Smart Voice transcription API & validation', () => {
             completedSurahs: [],
           },
         ],
+        submissions: [
+          {
+            submissionId: 'sub_cloud_1',
+            kidId: 'kid_cloud_1',
+            kidName: 'بلال',
+            surahNumber: 112,
+            ayahNumber: 1,
+            endAyahNumber: 2,
+            durationSec: 8,
+            status: 'approved',
+            autoAccuracyPercent: 92,
+            supervisorFeedbackText: 'ما شاء الله بارك الله فيك',
+            audioMediaUrl: 'https://firebasestorage.googleapis.com/v0/b/bayan/o/kid.webm?alt=media',
+            audioMimeType: 'audio/webm',
+          },
+        ],
       }),
     });
     expect(restoreCircleRes.status).toBe(201);
@@ -460,11 +476,14 @@ describe('Cross-browser Smart Voice transcription API & validation', () => {
       circleCode: string;
       adminKey: string;
       kids: Array<{ kidId: string; name: string; stars: number }>;
+      submissions: Array<{ id: string; audioUrl?: string; status: string }>;
     };
     expect(restoredCircle.success).toBe(true);
     expect(restoredCircle.circleCode).toBe('741852');
     expect(restoredCircle.kids).toHaveLength(1);
     expect(restoredCircle.kids[0].stars).toBe(14);
+    expect(restoredCircle.submissions).toHaveLength(1);
+    expect(restoredCircle.submissions[0].audioUrl).toContain('https://firebasestorage.googleapis.com/');
 
     // Duplicate restore on active circle must return 409 Conflict
     const dupCircleRes = await fetch(`${baseUrl}/api/kids-circle/restore`, {
@@ -478,5 +497,122 @@ describe('Cross-browser Smart Voice transcription API & validation', () => {
       }),
     });
     expect(dupCircleRes.status).toBe(409);
+  });
+
+  it('streams binary voice clips with capability auth, Range 206 support, and attaches cloud media URLs', async () => {
+    const { baseUrl } = await startTestApp(true);
+
+    // Check Firebase Storage allowed in production CSP
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    const csp = healthRes.headers.get('content-security-policy') || '';
+    expect(csp).toContain('https://firebasestorage.googleapis.com');
+
+    const createRes = await fetch(`${baseUrl}/api/kids-circle/create`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'حلقة الصوتيات', supervisorName: 'المشرف' }),
+    });
+    const created = (await createRes.json()) as { circleCode: string; adminKey: string };
+
+    const joinRes1 = await fetch(`${baseUrl}/api/kids-circle/${created.circleCode}/join`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'معاذ', avatarId: 'star' }),
+    });
+    const kid1 = (await joinRes1.json()) as { member: { kidId: string }; kidToken: string };
+
+    const joinRes2 = await fetch(`${baseUrl}/api/kids-circle/${created.circleCode}/join`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'زيد', avatarId: 'moon' }),
+    });
+    const kid2 = (await joinRes2.json()) as { member: { kidId: string }; kidToken: string };
+
+    const audioBytes = Buffer.alloc(200, 11);
+    const audioDataUrl = `data:audio/webm;base64,${audioBytes.toString('base64')}`;
+
+    const subRes = await fetch(`${baseUrl}/api/kids-circle/${created.circleCode}/submissions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-kid-token': kid1.kidToken,
+      },
+      body: JSON.stringify({
+        kidId: kid1.member.kidId,
+        surahNumber: 112,
+        ayahNumber: 1,
+        audioDataUrl,
+        mimeType: 'audio/webm',
+        durationSec: 4,
+      }),
+    });
+    expect(subRes.status).toBe(201);
+    const subData = (await subRes.json()) as {
+      submission: { id: string; audioId: string; audioUrl: string };
+    };
+    expect(subData.submission.audioUrl).toContain(`/api/kids-circle/${created.circleCode}/audio/${subData.submission.audioId}`);
+
+    const bareAudioPath = `/api/kids-circle/${created.circleCode}/audio/${subData.submission.audioId}`;
+
+    // Unauthenticated & other-kid requests must receive 403
+    const unauthRes = await fetch(`${baseUrl}${bareAudioPath}`);
+    expect(unauthRes.status).toBe(403);
+
+    const otherKidRes = await fetch(`${baseUrl}${bareAudioPath}?kidId=${encodeURIComponent(kid2.member.kidId)}`, {
+      headers: { 'x-kid-token': kid2.kidToken },
+    });
+    expect(otherKidRes.status).toBe(403);
+
+    // Signed capability URL works directly (for native <audio src>)
+    const signedRes = await fetch(`${baseUrl}${subData.submission.audioUrl}`);
+    expect(signedRes.status).toBe(200);
+    expect(signedRes.headers.get('content-type')).toContain('audio/webm');
+    expect(signedRes.headers.get('x-content-type-options')).toBe('nosniff');
+    const fetchedBuf = Buffer.from(await signedRes.arrayBuffer());
+    expect(fetchedBuf.equals(audioBytes)).toBe(true);
+
+    // HTTP Range request returns 206 Partial Content
+    const rangeRes = await fetch(`${baseUrl}${bareAudioPath}`, {
+      headers: {
+        'x-admin-key': created.adminKey,
+        range: 'bytes=0-19',
+      },
+    });
+    expect(rangeRes.status).toBe(206);
+    expect(rangeRes.headers.get('content-range')).toBe('bytes 0-19/200');
+    expect((await rangeRes.arrayBuffer()).byteLength).toBe(20);
+
+    // Attaching HTTPS cloud URL requires adminKey and rejects data:/javascript: URLs
+    const badMediaRes = await fetch(
+      `${baseUrl}/api/kids-circle/${created.circleCode}/submissions/${subData.submission.id}/media`,
+      {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-admin-key': created.adminKey,
+        },
+        body: JSON.stringify({ cloudAudioUrl: 'data:audio/webm;base64,AAA' }),
+      }
+    );
+    expect(badMediaRes.status).toBe(400);
+
+    const goodMediaRes = await fetch(
+      `${baseUrl}/api/kids-circle/${created.circleCode}/submissions/${subData.submission.id}/media`,
+      {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-admin-key': created.adminKey,
+        },
+        body: JSON.stringify({
+          cloudAudioUrl: 'https://firebasestorage.googleapis.com/v0/b/bayan/o/test.webm?alt=media',
+        }),
+      }
+    );
+    expect(goodMediaRes.status).toBe(200);
+    const updatedMedia = (await goodMediaRes.json()) as {
+      submission: { cloudAudioUrl?: string };
+    };
+    expect(updatedMedia.submission.cloudAudioUrl).toContain('https://firebasestorage.googleapis.com/');
   });
 });

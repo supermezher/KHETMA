@@ -169,6 +169,18 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidAudioMediaUrl(url) {
+      return url is string &&
+        url.size() >= 12 &&
+        url.size() <= 512 &&
+        !url.matches('^data:.*') &&
+        !url.matches('^javascript:.*') &&
+        (
+          url.matches('^https://[a-zA-Z0-9.-]+/.+$') ||
+          url.matches('^/api/kids-circle/[0-9]{6}/audio/[a-zA-Z0-9_\\-]{8,64}$')
+        );
+    }
+
     function isValidKidsSubmissionSummary(data) {
       return data.keys().hasAll([
           'submissionId', 'kidId', 'kidName', 'surahNumber', 'ayahNumber', 'endAyahNumber',
@@ -177,7 +189,8 @@ service cloud.firestore {
         data.keys().hasOnly([
           'submissionId', 'kidId', 'kidName', 'surahNumber', 'ayahNumber', 'endAyahNumber',
           'durationSec', 'status', 'autoAccuracyPercent', 'autoTranscript', 'autoMissedCount',
-          'supervisorFeedbackText', 'createdAt', 'updatedAt'
+          'supervisorFeedbackText', 'audioMediaUrl', 'supervisorAudioMediaUrl',
+          'audioMimeType', 'reviewedAtIso', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.submissionId) && data.submissionId.size() <= 64 &&
         isValidId(data.kidId) && data.kidId.size() <= 64 &&
@@ -191,6 +204,10 @@ service cloud.firestore {
         (!('autoTranscript' in data) || (data.autoTranscript is string && data.autoTranscript.size() <= 1200)) &&
         (!('autoMissedCount' in data) || (data.autoMissedCount is int && data.autoMissedCount >= 0 && data.autoMissedCount <= 500)) &&
         (!('supervisorFeedbackText' in data) || (data.supervisorFeedbackText is string && data.supervisorFeedbackText.size() <= 240)) &&
+        (!('audioMediaUrl' in data) || isValidAudioMediaUrl(data.audioMediaUrl)) &&
+        (!('supervisorAudioMediaUrl' in data) || isValidAudioMediaUrl(data.supervisorAudioMediaUrl)) &&
+        (!('audioMimeType' in data) || (data.audioMimeType is string && data.audioMimeType in ['audio/webm', 'audio/ogg', 'audio/mp4', 'audio/mpeg', 'audio/wav', 'audio/aac'])) &&
+        (!('reviewedAtIso' in data) || (data.reviewedAtIso is string && data.reviewedAtIso.size() >= 10 && data.reviewedAtIso.size() <= 40)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -467,14 +484,22 @@ service cloud.firestore {
           incoming().kidId == existing().kidId &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          parentCircleSub().data.status != 'archived' &&
-          (existing().status == 'pending' || isAdmin()) && (
+          parentCircleSub().data.status != 'archived' && (
             isAdmin() ||
             (
+              existing().status == 'pending' &&
               parentCircleSub().data.ownerId == request.auth.uid &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'status', 'autoAccuracyPercent', 'autoTranscript', 'autoMissedCount',
-                'supervisorFeedbackText', 'updatedAt'
+                'supervisorFeedbackText', 'audioMediaUrl', 'supervisorAudioMediaUrl',
+                'audioMimeType', 'reviewedAtIso', 'updatedAt'
+              ])
+            ) ||
+            (
+              parentCircleSub().data.ownerId == request.auth.uid &&
+              incoming().status == existing().status &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'audioMediaUrl', 'supervisorAudioMediaUrl', 'audioMimeType', 'updatedAt'
               ])
             )
           );

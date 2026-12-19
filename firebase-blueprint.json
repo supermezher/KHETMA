@@ -496,6 +496,29 @@
           "description": "Optional encouraging supervisor feedback.",
           "maxLength": 240
         },
+        "audioMediaUrl": {
+          "type": "string",
+          "description": "Durable HTTPS cloud storage URL or canonical server media path for the child's voice clip.",
+          "minLength": 12,
+          "maxLength": 512
+        },
+        "supervisorAudioMediaUrl": {
+          "type": "string",
+          "description": "Durable HTTPS cloud storage URL or canonical server media path for the supervisor's voice note.",
+          "minLength": 12,
+          "maxLength": 512
+        },
+        "audioMimeType": {
+          "type": "string",
+          "enum": ["audio/webm", "audio/ogg", "audio/mp4", "audio/mpeg", "audio/wav", "audio/aac"],
+          "description": "Validated MIME type for persisted audio media."
+        },
+        "reviewedAtIso": {
+          "type": "string",
+          "description": "ISO timestamp label when supervisor reviewed the submission.",
+          "minLength": 10,
+          "maxLength": 40
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

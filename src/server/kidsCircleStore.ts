@@ -7,6 +7,14 @@ import {
   verifySecretHash,
 } from './khatmaStore';
 
+import {
+  buildSignedKidsAudioUrl,
+  createKidsAudioStore,
+  isSafeAudioId,
+  isSafeExternalAudioUrl,
+  normalizeAllowedKidsAudioMime,
+} from './kidsAudioStore';
+
 export type KidsCircleAvatarId = 'star' | 'sprout' | 'moon' | 'crown' | 'book' | 'sun';
 export type KidsCircleDelayMode = 'short' | 'medium' | 'long';
 export type KidsCircleRepeatCount = 3 | 5 | 7;
@@ -70,12 +78,18 @@ export interface KidsCircleSubmission {
   ayahNumber: number;
   endAyahNumber?: number;
   expectedAyahText?: string;
-  audioDataUrl: string;
+  audioId?: string;
+  audioUrl?: string;
+  cloudAudioUrl?: string;
+  audioDataUrl?: string;
   mimeType: string;
   durationSec: number;
   status: 'pending' | 'approved' | 'retry';
   autoEvaluation?: KidsSubmissionAutoEval;
   supervisorFeedbackText?: string;
+  supervisorAudioId?: string;
+  supervisorAudioUrl?: string;
+  supervisorCloudAudioUrl?: string;
   supervisorAudioDataUrl?: string;
   createdAt: string;
   reviewedAt?: string;
@@ -100,7 +114,6 @@ interface PersistedKidsCirclesFile {
 const MAX_CIRCLES = 250;
 const MAX_KIDS_PER_CIRCLE = 25;
 const MAX_SUBMISSIONS_PER_CIRCLE = 25;
-const MAX_AUDIO_DATA_URL_LEN = 1_400_000; // ~1 MB binary audio base64 safe cap
 const SURAH_AYAH_COUNTS = [
   7, 286, 200, 176, 120, 165, 206, 75, 129, 109, 123, 111, 43, 52, 99, 128, 111, 110, 98, 135,
   112, 78, 118, 64, 77, 227, 93, 88, 69, 60, 34, 30, 73, 54, 45, 83, 182, 88, 75, 85, 54, 53,
@@ -174,16 +187,23 @@ function isValidAvatar(val: unknown): val is KidsCircleAvatarId {
   );
 }
 
-function isSafeAudioDataUrl(raw: unknown): raw is string {
-  if (typeof raw !== 'string') return false;
-  if (raw.length < 30 || raw.length > MAX_AUDIO_DATA_URL_LEN) return false;
-  return /^data:audio\/(webm|ogg|mp4|mpeg|wav|aac)[^,]*;base64,[A-Za-z0-9+/=]+$/.test(raw);
+function sanitizeRestoredMediaUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 1024) return undefined;
+  if (trimmed.startsWith('data:') || trimmed.startsWith('javascript:')) return undefined;
+  if (isSafeExternalAudioUrl(trimmed)) return trimmed;
+  if (/^\/api\/kids-circle\/\d{6}\/audio\/[a-zA-Z0-9_-]{8,64}(?:\?.*)?$/.test(trimmed)) {
+    return trimmed;
+  }
+  return undefined;
 }
 
 export function createKidsCircleDatabase(customFilePath?: string) {
   const dataFilePath =
     customFilePath || path.resolve(process.cwd(), 'data', 'kids_circles.json');
   const dataDir = path.dirname(dataFilePath);
+  const audioStore = createKidsAudioStore(path.join(dataDir, 'kids_audio'));
 
   const circles = new Map<string, KidsCircleRoom>();
 
@@ -204,6 +224,45 @@ export function createKidsCircleDatabase(customFilePath?: string) {
     fs.renameSync(tmpPath, dataFilePath);
   }
 
+  function migrateInlineAudioIfNeeded(): boolean {
+    let migrated = false;
+    for (const circle of circles.values()) {
+      for (const sub of circle.submissions) {
+        if (typeof sub.audioDataUrl === 'string' && sub.audioDataUrl.startsWith('data:audio/')) {
+          const audioId = isSafeAudioId(sub.audioId)
+            ? sub.audioId
+            : `aud_${crypto.randomBytes(6).toString('hex')}`;
+          const saved = audioStore.saveFromDataUrl(circle.circleCode, audioId, sub.audioDataUrl);
+          if (saved.ok) {
+            sub.audioId = saved.audioId;
+            sub.mimeType = saved.mimeType;
+            delete sub.audioDataUrl;
+            migrated = true;
+          }
+        }
+        if (
+          typeof sub.supervisorAudioDataUrl === 'string' &&
+          sub.supervisorAudioDataUrl.startsWith('data:audio/')
+        ) {
+          const supAudioId = isSafeAudioId(sub.supervisorAudioId)
+            ? sub.supervisorAudioId
+            : `sup_${crypto.randomBytes(6).toString('hex')}`;
+          const saved = audioStore.saveFromDataUrl(
+            circle.circleCode,
+            supAudioId,
+            sub.supervisorAudioDataUrl
+          );
+          if (saved.ok) {
+            sub.supervisorAudioId = saved.audioId;
+            delete sub.supervisorAudioDataUrl;
+            migrated = true;
+          }
+        }
+      }
+    }
+    return migrated;
+  }
+
   function load(): void {
     if (!fs.existsSync(dataFilePath)) return;
     try {
@@ -218,6 +277,9 @@ export function createKidsCircleDatabase(customFilePath?: string) {
           circles.set(code, val as KidsCircleRoom);
         }
       }
+      if (migrateInlineAudioIfNeeded()) {
+        saveToDisk();
+      }
     } catch (err) {
       const backupPath = `${dataFilePath}.corrupted.${Date.now()}.json`;
       try {
@@ -230,6 +292,60 @@ export function createKidsCircleDatabase(customFilePath?: string) {
   }
 
   load();
+
+  function decorateSubmissionForClient(
+    circleCode: string,
+    sub: KidsCircleSubmission
+  ): KidsCircleSubmission {
+    const hasLocalKidAudio = Boolean(sub.audioId && audioStore.hasAudio(circleCode, sub.audioId));
+    const localSignedUrl =
+      hasLocalKidAudio && sub.audioId
+        ? buildSignedKidsAudioUrl(circleCode, sub.audioId)
+        : undefined;
+    const resolvedAudioUrl = localSignedUrl || sub.cloudAudioUrl || sub.audioUrl;
+
+    const hasLocalSupAudio = Boolean(
+      sub.supervisorAudioId && audioStore.hasAudio(circleCode, sub.supervisorAudioId)
+    );
+    const localSupSignedUrl =
+      hasLocalSupAudio && sub.supervisorAudioId
+        ? buildSignedKidsAudioUrl(circleCode, sub.supervisorAudioId)
+        : undefined;
+    const resolvedSupAudioUrl =
+      localSupSignedUrl || sub.supervisorCloudAudioUrl || sub.supervisorAudioUrl;
+
+    return {
+      id: sub.id,
+      kidId: sub.kidId,
+      kidName: sub.kidName,
+      surahNumber: sub.surahNumber,
+      ayahNumber: sub.ayahNumber,
+      ...(sub.endAyahNumber ? { endAyahNumber: sub.endAyahNumber } : {}),
+      ...(sub.expectedAyahText ? { expectedAyahText: sub.expectedAyahText } : {}),
+      ...(sub.audioId ? { audioId: sub.audioId } : {}),
+      ...(resolvedAudioUrl ? { audioUrl: resolvedAudioUrl } : {}),
+      ...(sub.cloudAudioUrl ? { cloudAudioUrl: sub.cloudAudioUrl } : {}),
+      mimeType: sub.mimeType,
+      durationSec: sub.durationSec,
+      status: sub.status,
+      ...(sub.autoEvaluation ? { autoEvaluation: sub.autoEvaluation } : {}),
+      ...(sub.supervisorFeedbackText ? { supervisorFeedbackText: sub.supervisorFeedbackText } : {}),
+      ...(sub.supervisorAudioId ? { supervisorAudioId: sub.supervisorAudioId } : {}),
+      ...(resolvedSupAudioUrl ? { supervisorAudioUrl: resolvedSupAudioUrl } : {}),
+      ...(sub.supervisorCloudAudioUrl
+        ? { supervisorCloudAudioUrl: sub.supervisorCloudAudioUrl }
+        : {}),
+      createdAt: sub.createdAt,
+      ...(sub.reviewedAt ? { reviewedAt: sub.reviewedAt } : {}),
+    };
+  }
+
+  function decorateSubmissionsForClient(
+    circleCode: string,
+    subs: KidsCircleSubmission[]
+  ): KidsCircleSubmission[] {
+    return subs.map((s) => decorateSubmissionForClient(circleCode, s));
+  }
 
   function generateUniqueCircleCode(): string {
     for (let attempt = 0; attempt < 50; attempt++) {
@@ -252,6 +368,7 @@ export function createKidsCircleDatabase(customFilePath?: string) {
       );
       if (sorted[0]) {
         circles.delete(sorted[0].circleCode);
+        audioStore.deleteCircleAudioDir(sorted[0].circleCode);
       }
     }
 
@@ -341,6 +458,14 @@ export function createKidsCircleDatabase(customFilePath?: string) {
     const circle = getCircle(rawCode);
     if (!circle) return false;
     return verifySecretHash(adminKey, circle.adminKeyHash);
+  }
+
+  function verifyKidToken(rawCode: unknown, kidId: unknown, kidToken: unknown): boolean {
+    const circle = getCircle(rawCode);
+    if (!circle || typeof kidId !== 'string' || !kidId.trim()) return false;
+    const member = circle.kids.find((k) => k.kidId === kidId.trim());
+    if (!member) return false;
+    return verifySecretHash(kidToken, member.kidTokenHash);
   }
 
   function updateKidWird(
@@ -452,8 +577,19 @@ export function createKidsCircleDatabase(customFilePath?: string) {
     if (!verifySecretHash(kidToken, member.kidTokenHash)) {
       return { ok: false, status: 403, error: 'غير مصرح بإرسال تسميع لهذا الطفل' };
     }
-    if (!isSafeAudioDataUrl(payload.audioDataUrl)) {
-      return { ok: false, status: 400, error: 'تنسيق التسجيل الصوتي غير صالح أو حجمه أكبر من الحد المسموح (١ ميجابايت)' };
+
+    const audioId = `aud_${crypto.randomBytes(6).toString('hex')}`;
+    const storedAudio = audioStore.saveFromDataUrl(
+      circle.circleCode,
+      audioId,
+      payload.audioDataUrl
+    );
+    if (!storedAudio.ok) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'تنسيق التسجيل الصوتي غير صالح أو حجمه أكبر من الحد المسموح (١ ميجابايت)',
+      };
     }
 
     const surahNumber = Math.max(1, Math.min(114, Math.round(Number(payload.surahNumber) || 1)));
@@ -475,8 +611,8 @@ export function createKidsCircleDatabase(customFilePath?: string) {
       ayahNumber,
       endAyahNumber,
       ...(expectedAyahText ? { expectedAyahText } : {}),
-      audioDataUrl: payload.audioDataUrl,
-      mimeType: typeof payload.mimeType === 'string' ? payload.mimeType.slice(0, 40) : 'audio/webm',
+      audioId: storedAudio.audioId,
+      mimeType: storedAudio.mimeType,
       durationSec: Math.max(1, Math.min(180, Math.round(Number(payload.durationSec) || 5))),
       status: 'pending',
       createdAt: new Date().toISOString(),
@@ -484,13 +620,62 @@ export function createKidsCircleDatabase(customFilePath?: string) {
 
     circle.submissions.unshift(submission);
     if (circle.submissions.length > MAX_SUBMISSIONS_PER_CIRCLE) {
+      const evicted = circle.submissions.slice(MAX_SUBMISSIONS_PER_CIRCLE);
       circle.submissions = circle.submissions.slice(0, MAX_SUBMISSIONS_PER_CIRCLE);
+      for (const oldSub of evicted) {
+        if (oldSub.audioId) audioStore.deleteAudio(circle.circleCode, oldSub.audioId);
+        if (oldSub.supervisorAudioId) {
+          audioStore.deleteAudio(circle.circleCode, oldSub.supervisorAudioId);
+        }
+      }
     }
 
     member.lastSeenAt = submission.createdAt;
     circle.updatedAt = submission.createdAt;
     saveToDisk();
-    return { ok: true, submission };
+    return { ok: true, submission: decorateSubmissionForClient(circle.circleCode, submission) };
+  }
+
+  function readSubmissionAudioDataUrl(circleCode: string, submissionId: string): string | null {
+    const circle = getCircle(circleCode);
+    if (!circle) return null;
+    const sub = circle.submissions.find((s) => s.id === submissionId);
+    if (!sub) return null;
+    if (sub.audioId) {
+      const dataUrl = audioStore.readAudioAsDataUrl(circle.circleCode, sub.audioId);
+      if (dataUrl) return dataUrl;
+    }
+    if (typeof sub.audioDataUrl === 'string' && sub.audioDataUrl.startsWith('data:audio/')) {
+      return sub.audioDataUrl;
+    }
+    return null;
+  }
+
+  function readAudioBufferForCircle(
+    circleCode: string,
+    audioId: string
+  ): { buffer: Buffer; mimeType: string; byteSize: number } | null {
+    const circle = getCircle(circleCode);
+    if (!circle || !isSafeAudioId(audioId)) return null;
+    const ownsClip = circle.submissions.some(
+      (s) => s.audioId === audioId || s.supervisorAudioId === audioId
+    );
+    if (!ownsClip) return null;
+    return audioStore.readAudioBuffer(circle.circleCode, audioId);
+  }
+
+  function isAudioIdOwnedByKid(
+    circleCode: string,
+    audioId: string,
+    kidId: string
+  ): boolean {
+    const circle = getCircle(circleCode);
+    if (!circle || !isSafeAudioId(audioId)) return false;
+    return circle.submissions.some(
+      (s) =>
+        s.kidId === kidId &&
+        (s.audioId === audioId || s.supervisorAudioId === audioId)
+    );
   }
 
   function setSubmissionAutoEvaluation(
@@ -505,7 +690,49 @@ export function createKidsCircleDatabase(customFilePath?: string) {
     sub.autoEvaluation = autoEvaluation;
     circle.updatedAt = new Date().toISOString();
     saveToDisk();
-    return sub;
+    return decorateSubmissionForClient(circle.circleCode, sub);
+  }
+
+  function attachSubmissionMediaUrls(
+    rawCode: unknown,
+    adminKey: unknown,
+    submissionId: string,
+    patch: {
+      cloudAudioUrl?: unknown;
+      supervisorCloudAudioUrl?: unknown;
+    }
+  ):
+    | { ok: true; submission: KidsCircleSubmission }
+    | { ok: false; status: number; error: string } {
+    const circle = getCircle(rawCode);
+    if (!circle) return { ok: false, status: 404, error: 'الحلقة غير موجودة' };
+    if (!verifySecretHash(adminKey, circle.adminKeyHash)) {
+      return { ok: false, status: 403, error: 'غير مصرح: مفتاح المشرف غير صحيح' };
+    }
+    const sub = circle.submissions.find((s) => s.id === submissionId);
+    if (!sub) return { ok: false, status: 404, error: 'التسجيل المطلوب غير موجود' };
+
+    let updated = false;
+    if (patch.cloudAudioUrl !== undefined) {
+      if (!isSafeExternalAudioUrl(patch.cloudAudioUrl)) {
+        return { ok: false, status: 400, error: 'رابط الصوت السحابي غير صالح' };
+      }
+      sub.cloudAudioUrl = patch.cloudAudioUrl.trim();
+      updated = true;
+    }
+    if (patch.supervisorCloudAudioUrl !== undefined) {
+      if (!isSafeExternalAudioUrl(patch.supervisorCloudAudioUrl)) {
+        return { ok: false, status: 400, error: 'رابط التوجيه السحابي للمشرف غير صالح' };
+      }
+      sub.supervisorCloudAudioUrl = patch.supervisorCloudAudioUrl.trim();
+      updated = true;
+    }
+
+    if (updated) {
+      circle.updatedAt = new Date().toISOString();
+      saveToDisk();
+    }
+    return { ok: true, submission: decorateSubmissionForClient(circle.circleCode, sub) };
   }
 
   function reviewSubmission(
@@ -529,8 +756,21 @@ export function createKidsCircleDatabase(customFilePath?: string) {
     const sub = circle.submissions.find((s) => s.id === submissionId);
     if (!sub) return { ok: false, status: 404, error: 'التسجيل المطلوب غير موجود' };
 
-    if (review.supervisorAudioDataUrl && !isSafeAudioDataUrl(review.supervisorAudioDataUrl)) {
-      return { ok: false, status: 400, error: 'تنسيق التوجيه الصوتي للمشرف غير صالح أو كبير جداً' };
+    if (review.supervisorAudioDataUrl) {
+      const supAudioId = `sup_${crypto.randomBytes(6).toString('hex')}`;
+      const savedSup = audioStore.saveFromDataUrl(
+        circle.circleCode,
+        supAudioId,
+        review.supervisorAudioDataUrl
+      );
+      if (!savedSup.ok) {
+        return { ok: false, status: 400, error: 'تنسيق التوجيه الصوتي للمشرف غير صالح أو كبير جداً' };
+      }
+      if (sub.supervisorAudioId && sub.supervisorAudioId !== savedSup.audioId) {
+        audioStore.deleteAudio(circle.circleCode, sub.supervisorAudioId);
+      }
+      sub.supervisorAudioId = savedSup.audioId;
+      delete sub.supervisorAudioDataUrl;
     }
 
     sub.status = review.decision === 'approved' ? 'approved' : 'retry';
@@ -538,9 +778,6 @@ export function createKidsCircleDatabase(customFilePath?: string) {
       typeof review.feedbackText === 'string' && review.feedbackText.trim()
         ? review.feedbackText.trim().slice(0, 240)
         : undefined;
-    if (typeof review.supervisorAudioDataUrl === 'string') {
-      sub.supervisorAudioDataUrl = review.supervisorAudioDataUrl;
-    }
     sub.reviewedAt = new Date().toISOString();
 
     const member = circle.kids.find((k) => k.kidId === sub.kidId) || null;
@@ -584,7 +821,7 @@ export function createKidsCircleDatabase(customFilePath?: string) {
     saveToDisk();
     return {
       ok: true,
-      submission: sub,
+      submission: decorateSubmissionForClient(circle.circleCode, sub),
       member: member ? sanitizeMemberForClient(member) : null,
     };
   }
@@ -605,6 +842,25 @@ export function createKidsCircleDatabase(customFilePath?: string) {
       masteredAyahKeys?: unknown;
       completedSurahs?: unknown;
     }>;
+    submissions?: Array<{
+      submissionId?: string;
+      id?: string;
+      kidId?: string;
+      kidName?: string;
+      surahNumber?: number;
+      ayahNumber?: number;
+      endAyahNumber?: number;
+      durationSec?: number;
+      status?: unknown;
+      autoAccuracyPercent?: number;
+      autoTranscript?: string;
+      autoMissedCount?: number;
+      supervisorFeedbackText?: string;
+      audioMediaUrl?: string;
+      supervisorAudioMediaUrl?: string;
+      audioMimeType?: string;
+      reviewedAtIso?: string;
+    }>;
   }):
     | { ok: true; circle: KidsCircleRoom; adminKey: string }
     | { ok: false; status: number; error: string } {
@@ -622,6 +878,7 @@ export function createKidsCircleDatabase(customFilePath?: string) {
       );
       if (sorted[0]) {
         circles.delete(sorted[0].circleCode);
+        audioStore.deleteCircleAudioDir(sorted[0].circleCode);
       }
     }
 
@@ -686,6 +943,92 @@ export function createKidsCircleDatabase(customFilePath?: string) {
       }
     }
 
+    const restoredSubmissions: KidsCircleSubmission[] = [];
+    if (Array.isArray(input.submissions)) {
+      for (const s of input.submissions.slice(0, MAX_SUBMISSIONS_PER_CIRCLE)) {
+        if (!s || typeof s !== 'object') continue;
+        const rawSubId = s.submissionId || s.id;
+        const subId =
+          typeof rawSubId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(rawSubId)
+            ? rawSubId
+            : `sub_${crypto.randomBytes(6).toString('hex')}`;
+        const kidId =
+          typeof s.kidId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(s.kidId)
+            ? s.kidId
+            : '';
+        if (!kidId) continue;
+
+        const surahNumber = Math.max(1, Math.min(114, Math.round(Number(s.surahNumber) || 1)));
+        const maxAyah = SURAH_AYAH_COUNTS[surahNumber - 1] || 7;
+        const ayahNumber = Math.max(1, Math.min(maxAyah, Math.round(Number(s.ayahNumber) || 1)));
+        const endAyahNumber = Math.max(
+          ayahNumber,
+          Math.min(maxAyah, Math.round(Number(s.endAyahNumber) || ayahNumber))
+        );
+        const status: KidsCircleSubmission['status'] =
+          s.status === 'approved' || s.status === 'retry' ? s.status : 'pending';
+        const safeAudioUrl = sanitizeRestoredMediaUrl(s.audioMediaUrl);
+        const safeSupUrl = sanitizeRestoredMediaUrl(s.supervisorAudioMediaUrl);
+        const mimeType = normalizeAllowedKidsAudioMime(s.audioMimeType) || 'audio/webm';
+
+        const audioIdMatch = safeAudioUrl?.match(/\/audio\/([a-zA-Z0-9_-]{8,64})(?:\?|$)/);
+        const supAudioIdMatch = safeSupUrl?.match(/\/audio\/([a-zA-Z0-9_-]{8,64})(?:\?|$)/);
+
+        const autoEvaluation: KidsSubmissionAutoEval | undefined =
+          typeof s.autoAccuracyPercent === 'number' && Number.isFinite(s.autoAccuracyPercent)
+            ? {
+                status: 'evaluated',
+                accuracyPercent: Math.max(0, Math.min(100, Math.round(s.autoAccuracyPercent))),
+                transcript:
+                  typeof s.autoTranscript === 'string' ? s.autoTranscript.slice(0, 1200) : '',
+                matchedCount: 0,
+                totalExpectedWords: 0,
+                missedWords: Array.from(
+                  { length: Math.max(0, Math.min(40, Math.round(Number(s.autoMissedCount) || 0))) },
+                  () => ''
+                ).filter(Boolean),
+                isLikelyComplete: s.autoAccuracyPercent >= 85,
+                evaluatedAt: now,
+              }
+            : undefined;
+
+        restoredSubmissions.push({
+          id: subId,
+          kidId,
+          kidName:
+            typeof s.kidName === 'string' && s.kidName.trim()
+              ? s.kidName.trim().slice(0, 40)
+              : 'بطل القرآن',
+          surahNumber,
+          ayahNumber,
+          endAyahNumber,
+          ...(audioIdMatch ? { audioId: audioIdMatch[1] } : {}),
+          ...(safeAudioUrl
+            ? isSafeExternalAudioUrl(safeAudioUrl)
+              ? { cloudAudioUrl: safeAudioUrl, audioUrl: safeAudioUrl }
+              : { audioUrl: safeAudioUrl }
+            : {}),
+          mimeType,
+          durationSec: Math.max(1, Math.min(180, Math.round(Number(s.durationSec) || 5))),
+          status,
+          ...(autoEvaluation ? { autoEvaluation } : {}),
+          ...(typeof s.supervisorFeedbackText === 'string' && s.supervisorFeedbackText.trim()
+            ? { supervisorFeedbackText: s.supervisorFeedbackText.trim().slice(0, 240) }
+            : {}),
+          ...(supAudioIdMatch ? { supervisorAudioId: supAudioIdMatch[1] } : {}),
+          ...(safeSupUrl
+            ? isSafeExternalAudioUrl(safeSupUrl)
+              ? { supervisorCloudAudioUrl: safeSupUrl, supervisorAudioUrl: safeSupUrl }
+              : { supervisorAudioUrl: safeSupUrl }
+            : {}),
+          createdAt: now,
+          ...(typeof s.reviewedAtIso === 'string' && s.reviewedAtIso.trim()
+            ? { reviewedAt: s.reviewedAtIso.trim().slice(0, 40) }
+            : {}),
+        });
+      }
+    }
+
     const adminKey = generateCapabilitySecret(16);
     const circle: KidsCircleRoom = {
       circleCode: code,
@@ -693,7 +1036,7 @@ export function createKidsCircleDatabase(customFilePath?: string) {
       supervisorName,
       adminKeyHash: hashSecret(adminKey),
       kids: restoredKids,
-      submissions: [],
+      submissions: restoredSubmissions,
       createdAt: now,
       updatedAt: now,
     };
@@ -709,9 +1052,16 @@ export function createKidsCircleDatabase(customFilePath?: string) {
     getCircle,
     joinCircle,
     verifyAdmin,
+    verifyKidToken,
     updateKidWird,
     syncKidProgress,
     addVoiceSubmission,
+    readSubmissionAudioDataUrl,
+    readAudioBufferForCircle,
+    isAudioIdOwnedByKid,
+    decorateSubmissionForClient,
+    decorateSubmissionsForClient,
+    attachSubmissionMediaUrls,
     setSubmissionAutoEvaluation,
     reviewSubmission,
   };

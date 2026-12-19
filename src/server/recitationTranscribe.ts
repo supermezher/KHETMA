@@ -18,15 +18,17 @@ const ALLOWED_AUDIO_MIME_TYPES = new Set([
 const STATIC_QURAN_TRANSCRIBE_PROMPT =
   'Transcribe only the exact spoken Arabic words of the Quranic recitation in this audio clip into plain standard Arabic script without diacritics, punctuation, commentary, or extra words. If there is only silence or non-speech noise, return an empty string.';
 
-let cachedAiClient: GoogleGenAI | null = null;
+let cachedAudioAiClient: GoogleGenAI | null = null;
 let cachedApiKey: string | null = null;
 
-function getGeminiClient(): GoogleGenAI | null {
+// Audio transcription (gemini-3.5-transcribe) requires v1beta; @google/genai >= 3.0 defaults to v1.
+function getAudioGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) return null;
-  if (!cachedAiClient || cachedApiKey !== apiKey) {
-    cachedAiClient = new GoogleGenAI({
+  if (!cachedAudioAiClient || cachedApiKey !== apiKey) {
+    cachedAudioAiClient = new GoogleGenAI({
       apiKey,
+      apiVersion: 'v1beta',
       httpOptions: {
         headers: {
           'User-Agent': 'aistudio-build',
@@ -35,7 +37,7 @@ function getGeminiClient(): GoogleGenAI | null {
     });
     cachedApiKey = apiKey;
   }
-  return cachedAiClient;
+  return cachedAudioAiClient;
 }
 
 export function normalizeAllowedAudioMimeType(rawMime: unknown): string | null {
@@ -109,8 +111,8 @@ export async function transcribeQuranRecitationAudio(params: {
     return { ok: false, status: parsed.status, error: parsed.error, code: 'INVALID_AUDIO' };
   }
 
-  const ai = getGeminiClient();
-  if (!ai) {
+  const audioAi = getAudioGeminiClient();
+  if (!audioAi) {
     return {
       ok: false,
       status: 503,
@@ -120,22 +122,23 @@ export async function transcribeQuranRecitationAudio(params: {
   }
 
   try {
-    const response = await ai.models.generateContent({
+    const interaction = await audioAi.interactions.create({
       model: 'gemini-3.5-transcribe',
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              mimeType: mime,
-              data: parsed.base64,
-            },
-          },
-          { text: STATIC_QURAN_TRANSCRIBE_PROMPT },
-        ],
-      },
+      input: [
+        {
+          type: 'audio',
+          mime_type: mime,
+          data: parsed.base64,
+        },
+        {
+          type: 'text',
+          text: STATIC_QURAN_TRANSCRIBE_PROMPT,
+        },
+      ],
+      store: false,
     });
 
-    const transcript = (response.text ?? '').replace(/\s+/g, ' ').trim();
+    const transcript = (interaction.output_text ?? '').replace(/\s+/g, ' ').trim();
     return { ok: true, transcript };
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);

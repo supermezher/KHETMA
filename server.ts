@@ -18,11 +18,23 @@ import {
   normalizeCircleCode,
   sanitizeMemberForClient,
 } from './src/server/kidsCircleStore';
+import { verifySignedKidsAudioToken } from './src/server/kidsAudioStore';
+import {
+  createKidsPushStore,
+  type PushSendAdapter,
+} from './src/server/kidsPushStore';
+import { SURAHS_LIST } from './src/data/quranMetadata';
 import {
   TranscribeAudioResult,
   transcribeQuranRecitationAudio,
 } from './src/server/recitationTranscribe';
 import { evaluateKidSubmissionAudio } from './src/server/submissionEvaluator';
+import { logServerEvent } from './src/server/logger';
+
+function getSurahArabicLabel(surahNumber: number): string {
+  const meta = SURAHS_LIST.find((s) => s.number === surahNumber);
+  return meta ? `سورة ${meta.name}` : `سورة ${surahNumber}`;
+}
 
 function getClientIp(req: express.Request): string {
   return req.ip || req.socket?.remoteAddress || '127.0.0.1';
@@ -53,7 +65,10 @@ export const jsonErrorHandler: express.ErrorRequestHandler = (err, _req, res, ne
   const known = isParseError || isTooLarge || status === 400;
   const httpStatus = isTooLarge ? 413 : isParseError || status === 400 ? 400 : 500;
   if (!known) {
-    console.error('[server]', err);
+    logServerEvent('error', 'http.unhandled_error', {
+      status: httpStatus,
+      message: err instanceof Error ? err.message : String(err),
+    });
   }
   res.status(httpStatus).json({
     success: false,
@@ -74,6 +89,7 @@ export interface CreateServerAppOptions {
     audioBase64: unknown;
     mimeType: unknown;
   }) => Promise<TranscribeAudioResult>;
+  pushSendAdapter?: PushSendAdapter;
 }
 
 export function createServerApp(options: CreateServerAppOptions = {}) {
@@ -83,6 +99,14 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
 
   const khatmaDb = createKhatmaDatabase(options.khatmaDataDir);
   const kidsCircleDb = createKidsCircleDatabase(options.kidsCircleFilePath);
+  const pushDataDir = options.kidsCircleFilePath
+    ? path.dirname(path.resolve(options.kidsCircleFilePath))
+    : options.khatmaDataDir
+    ? path.resolve(options.khatmaDataDir)
+    : undefined;
+  const kidsPushStore = createKidsPushStore(pushDataDir, {
+    sendAdapter: options.pushSendAdapter,
+  });
   const adminRateLimiter = new SecretRateLimiter(5, 5 * 60 * 1000);
   const roomCreateRateLimiter = new SecretRateLimiter(6, 60 * 60 * 1000);
   const claimLimiter = new SecretRateLimiter(10, 10 * 60 * 1000);
@@ -90,6 +114,7 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
   const kidsCircleCreateLimiter = new SecretRateLimiter(8, 60 * 60 * 1000);
   const kidsJoinLimiter = new SecretRateLimiter(10, 60 * 60 * 1000);
   const kidsPreviewLimiter = new SecretRateLimiter(30, 60 * 1000);
+  const kidsPushLimiter = new SecretRateLimiter(15, 5 * 60 * 1000);
   const reciteTranscribeLimiter = new SecretRateLimiter(24, 5 * 60 * 1000);
 
   app.disable('x-powered-by');
@@ -121,8 +146,8 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
           "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
           "font-src 'self' https://fonts.gstatic.com data:",
           "img-src 'self' data: blob: https://*.googleusercontent.com",
-          "media-src 'self' blob: data: https://everyayah.com",
-          "connect-src 'self' https://api.alquran.cloud https://api.quran.com https://everyayah.com https://raw.githubusercontent.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.googleapis.com",
+          "media-src 'self' blob: data: https://everyayah.com https://audio.qurancdn.com https://firebasestorage.googleapis.com https://*.firebasestorage.app",
+          "connect-src 'self' https://api.alquran.cloud https://api.quran.com https://everyayah.com https://audio.qurancdn.com https://raw.githubusercontent.com https://firestore.googleapis.com https://firebasestorage.googleapis.com https://*.firebasestorage.app https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.googleapis.com",
           "frame-src 'self' https://famous-operative-5drm3.firebaseapp.com https://accounts.google.com",
           "worker-src 'self' blob:",
           "manifest-src 'self'",
@@ -133,6 +158,30 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
         ].join('; ')
       );
     }
+    next();
+  });
+
+  // Structured API error/latency logging without leaking tokens or payloads
+  app.use('/api', (req, res, next) => {
+    const startedAt = Date.now();
+    res.on('finish', () => {
+      const durationMs = Date.now() - startedAt;
+      if (res.statusCode >= 500) {
+        logServerEvent('error', 'api.server_error', {
+          method: req.method,
+          path: req.path,
+          status: res.statusCode,
+          durationMs,
+        });
+      } else if (durationMs >= 1500) {
+        logServerEvent('warn', 'api.slow_request', {
+          method: req.method,
+          path: req.path,
+          status: res.statusCode,
+          durationMs,
+        });
+      }
+    });
     next();
   });
 
@@ -150,6 +199,21 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
       return res.status(403).json({ success: false, error: 'غير مصرح بالوصول' });
     }
     next();
+  });
+
+  // ---------------------------------------------------------------------------
+  // HEALTH & READINESS ENDPOINT
+  // ---------------------------------------------------------------------------
+  app.get('/api/health', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      status: 'healthy',
+      service: 'bayan-quran',
+      mode: isProduction ? 'production' : 'development',
+      uptimeSec: Math.round(process.uptime()),
+      timestamp: new Date().toISOString(),
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -634,12 +698,13 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
       });
     }
 
-    const { circleCode, title, supervisorName, kids } = req.body || {};
+    const { circleCode, title, supervisorName, kids, submissions } = req.body || {};
     const result = kidsCircleDb.restoreCircleFromSnapshot({
       circleCode,
       title,
       supervisorName,
       kids,
+      submissions,
     });
     if (!result.ok) {
       return res.status(result.status).json({ success: false, error: result.error });
@@ -654,7 +719,10 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
       supervisorName: circle.supervisorName,
       adminKey,
       kids: circle.kids.map(sanitizeMemberForClient),
-      submissions: circle.submissions,
+      submissions: kidsCircleDb.decorateSubmissionsForClient(
+        circle.circleCode,
+        circle.submissions
+      ),
       updatedAt: circle.updatedAt,
     });
   });
@@ -706,7 +774,10 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
           supervisorName: circle.supervisorName,
           kidsCount: circle.kids.length,
           kids: circle.kids.map(sanitizeMemberForClient),
-          submissions: circle.submissions,
+          submissions: kidsCircleDb.decorateSubmissionsForClient(
+            circle.circleCode,
+            circle.submissions
+          ),
           updatedAt: circle.updatedAt,
         });
       }
@@ -719,7 +790,10 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
       if (!member || !verifySecretHash(kidToken, member.kidTokenHash)) {
         return res.status(403).json({ success: false, error: 'تعذر التحقق من جلسة الطفل في الحلقة' });
       }
-      const mySubmissions = circle.submissions.filter((s) => s.kidId === member.kidId);
+      const mySubmissions = kidsCircleDb.decorateSubmissionsForClient(
+        circle.circleCode,
+        circle.submissions.filter((s) => s.kidId === member.kidId)
+      );
       return res.json({
         success: true,
         role: 'kid',
@@ -742,6 +816,73 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
       kidsCount: circle.kids.length,
       updatedAt: circle.updatedAt,
     });
+  });
+
+  // 2b. Stream Persistent Binary Voice Clip (Signed capability URL, Admin Key, or Owner Kid Token)
+  app.get('/api/kids-circle/:code/audio/:audioId', (req, res) => {
+    const code = normalizeCircleCode(req.params.code);
+    const audioId = typeof req.params.audioId === 'string' ? req.params.audioId : '';
+    if (!code || !/^[a-zA-Z0-9_-]{8,64}$/.test(audioId)) {
+      return res.status(400).json({ success: false, error: 'معرف الصوت أو الحلقة غير صالح' });
+    }
+
+    const circle = kidsCircleDb.getCircle(code);
+    if (!circle) {
+      return res.status(404).json({ success: false, error: 'الحلقة غير موجودة' });
+    }
+
+    const hasSignedCap = verifySignedKidsAudioToken(
+      code,
+      audioId,
+      req.query.exp,
+      req.query.sig
+    );
+    const adminKey = req.get('x-admin-key');
+    const isAdminAuthorized = Boolean(adminKey && verifySecretHash(adminKey, circle.adminKeyHash));
+
+    const kidToken = req.get('x-kid-token');
+    const kidId = typeof req.query.kidId === 'string' ? req.query.kidId : req.get('x-kid-id') || '';
+    const kidMember = kidId ? circle.kids.find((k) => k.kidId === kidId) : undefined;
+    const isKidAuthorized = Boolean(
+      kidMember &&
+        kidToken &&
+        verifySecretHash(kidToken, kidMember.kidTokenHash) &&
+        kidsCircleDb.isAudioIdOwnedByKid(code, audioId, kidMember.kidId)
+    );
+
+    if (!hasSignedCap && !isAdminAuthorized && !isKidAuthorized) {
+      return res.status(403).json({ success: false, error: 'غير مصرح بالوصول إلى هذا التسجيل الصوتي' });
+    }
+
+    const media = kidsCircleDb.readAudioBufferForCircle(code, audioId);
+    if (!media) {
+      return res.status(404).json({ success: false, error: 'ملف التسجيل الصوتي غير موجود' });
+    }
+
+    res.setHeader('Content-Type', media.mimeType);
+    res.setHeader('Content-Disposition', 'inline');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+
+    const rangeHeader = req.get('range');
+    if (rangeHeader && /^bytes=\d*-\d*$/.test(rangeHeader)) {
+      const [startRaw, endRaw] = rangeHeader.replace(/^bytes=/, '').split('-');
+      const total = media.buffer.length;
+      const start = startRaw ? parseInt(startRaw, 10) : 0;
+      const end = endRaw ? Math.min(total - 1, parseInt(endRaw, 10)) : total - 1;
+      if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && start <= end && start < total) {
+        const chunk = media.buffer.subarray(start, end + 1);
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+        res.setHeader('Content-Length', String(chunk.length));
+        return res.send(chunk);
+      }
+      return res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+    }
+
+    res.setHeader('Content-Length', String(media.buffer.length));
+    return res.status(200).send(media.buffer);
   });
 
   // 3. Join a Circle as a Child (receives kidId & 128-bit kidToken once)
@@ -844,6 +985,19 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
       return res.status(result.status).json({ success: false, error: result.error });
     }
     kidsCircleAdminLimiter.reset(rateKey);
+    const assigned = result.member.dailyWird;
+    void kidsPushStore
+      .notifyTarget(
+        code,
+        { role: 'kid', kidId: result.member.kidId },
+        {
+          title: 'ورد جديد لك في بيان',
+          body: `تم تحديث وردك اليومي إلى ${getSurahArabicLabel(assigned.surahNumber)} (الآيات ${assigned.startAyah}–${assigned.endAyah})`,
+          url: `/?tab=kids&circle=${code}`,
+          tag: `bayan-wird-${code}`,
+        }
+      )
+      .catch(() => {});
     return res.json({ success: true, member: result.member });
   });
 
@@ -914,8 +1068,10 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
       const limitCheck = reciteTranscribeLimiter.check(rateKey);
       if (limitCheck.allowed) {
         reciteTranscribeLimiter.recordAttempt(rateKey);
+        const audioDataUrlForEval =
+          kidsCircleDb.readSubmissionAudioDataUrl(code, finalSubmission.id) || '';
         const autoEval = await evaluateKidSubmissionAudio({
-          audioDataUrl: finalSubmission.audioDataUrl,
+          audioDataUrl: audioDataUrlForEval,
           mimeType: finalSubmission.mimeType,
           expectedAyahText: finalSubmission.expectedAyahText,
           transcribeAudio: transcribeHandler,
@@ -925,6 +1081,23 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
           finalSubmission;
       }
     }
+
+    const circleForPush = kidsCircleDb.getCircle(code);
+    const ayahLabel = finalSubmission.endAyahNumber && finalSubmission.endAyahNumber > finalSubmission.ayahNumber
+      ? `الآيات ${finalSubmission.ayahNumber}–${finalSubmission.endAyahNumber}`
+      : `الآية ${finalSubmission.ayahNumber}`;
+    void kidsPushStore
+      .notifyTarget(
+        code,
+        { role: 'supervisor' },
+        {
+          title: circleForPush ? `تسميع جديد في ${circleForPush.title}` : 'تسميع جديد في الحلقة',
+          body: `أرسل ${finalSubmission.kidName} تسجيلاً صوتياً (${getSurahArabicLabel(finalSubmission.surahNumber)} · ${ayahLabel})`,
+          url: `/?tab=kids&circle=${code}`,
+          tag: `bayan-sub-${code}`,
+        }
+      )
+      .catch(() => {});
 
     return res.status(201).json({ success: true, submission: finalSubmission });
   });
@@ -965,14 +1138,48 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
     }
 
     const ayahTextToMatch = expectedAyahTextInput || sub.expectedAyahText || '';
+    const audioDataUrlForEval = kidsCircleDb.readSubmissionAudioDataUrl(code, sub.id) || '';
     const autoEval = await evaluateKidSubmissionAudio({
-      audioDataUrl: sub.audioDataUrl,
+      audioDataUrl: audioDataUrlForEval,
       mimeType: sub.mimeType,
       expectedAyahText: ayahTextToMatch,
       transcribeAudio: transcribeHandler,
     });
-    const updated = kidsCircleDb.setSubmissionAutoEvaluation(code, sub.id, autoEval) || sub;
+    const updated =
+      kidsCircleDb.setSubmissionAutoEvaluation(code, sub.id, autoEval) ||
+      kidsCircleDb.decorateSubmissionForClient(code, sub);
     return res.json({ success: true, submission: updated });
+  });
+
+  // 7c. Attach Durable Cloud Audio URLs to a Submission (Supervisor Admin Key Required)
+  app.patch('/api/kids-circle/:code/submissions/:subId/media', (req, res) => {
+    const code = normalizeCircleCode(req.params.code);
+    if (!code) {
+      return res.status(400).json({ success: false, error: 'كود الحلقة غير صالح' });
+    }
+    const subId = req.params.subId;
+    const { cloudAudioUrl, supervisorCloudAudioUrl } = req.body || {};
+    const adminKey = req.body?.adminKey ?? req.get('x-admin-key');
+
+    const rateKey = `kids-media:${getClientIp(req)}:${code}`;
+    const limitCheck = kidsCircleAdminLimiter.check(rateKey);
+    if (!limitCheck.allowed) {
+      return res.status(429).json({
+        success: false,
+        error: `تم تجاوز عدد المحاولات المسموح بها. يرجى الانتظار ${limitCheck.retryAfterSec} ثانية`,
+      });
+    }
+
+    const result = kidsCircleDb.attachSubmissionMediaUrls(code, adminKey, subId, {
+      cloudAudioUrl,
+      supervisorCloudAudioUrl,
+    });
+    if (!result.ok) {
+      if (result.status === 403) kidsCircleAdminLimiter.recordFailure(rateKey);
+      return res.status(result.status).json({ success: false, error: result.error });
+    }
+    kidsCircleAdminLimiter.reset(rateKey);
+    return res.json({ success: true, submission: result.submission });
   });
 
   // 8. Review Voice Submission (Supervisor Admin Key Required)
@@ -1004,11 +1211,117 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
       return res.status(result.status).json({ success: false, error: result.error });
     }
     kidsCircleAdminLimiter.reset(rateKey);
+    const isApproved = decision === 'approved';
+    const cleanNote =
+      typeof feedbackText === 'string' && feedbackText.trim()
+        ? feedbackText.trim().slice(0, 120)
+        : '';
+    void kidsPushStore
+      .notifyTarget(
+        code,
+        { role: 'kid', kidId: result.submission.kidId },
+        {
+          title: isApproved ? 'أحسنت! تم اعتماد تلاوتك' : 'ملاحظة لطيفة من المشرف',
+          body: isApproved
+            ? cleanNote || `تم اعتماد تلاوتك في ${getSurahArabicLabel(result.submission.surahNumber)} وإضافة النجوم!`
+            : cleanNote || `يمكنك إعادة تسميع ${getSurahArabicLabel(result.submission.surahNumber)} بهدوء.`,
+          url: `/?tab=kids&circle=${code}`,
+          tag: `bayan-review-${code}`,
+        }
+      )
+      .catch(() => {});
     return res.json({
       success: true,
       submission: result.submission,
       member: result.member,
     });
+  });
+
+  // 8b. Web Push VAPID Public Key & Role-Scoped Circle Subscriptions
+  app.get('/api/kids-circle/push/vapid-public-key', (_req, res) => {
+    return res.json({
+      success: true,
+      publicKey: kidsPushStore.getPublicKey(),
+    });
+  });
+
+  app.post('/api/kids-circle/:code/push/subscribe', (req, res) => {
+    const code = normalizeCircleCode(req.params.code);
+    if (!code) {
+      return res.status(400).json({ success: false, error: 'كود الحلقة غير صالح' });
+    }
+    const { role, kidId, subscription } = req.body || {};
+    const adminKey = req.body?.adminKey ?? req.get('x-admin-key');
+    const kidToken = req.body?.kidToken ?? req.get('x-kid-token');
+
+    if (role !== 'supervisor' && role !== 'kid') {
+      return res.status(400).json({ success: false, error: 'دور الاشتراك غير صالح' });
+    }
+
+    const rateKey = `kids-push-sub:${getClientIp(req)}:${code}`;
+    const limitCheck = kidsPushLimiter.check(rateKey);
+    if (!limitCheck.allowed) {
+      return res.status(429).json({
+        success: false,
+        error: `تم تجاوز عدد المحاولات. يرجى الانتظار ${limitCheck.retryAfterSec} ثانية`,
+      });
+    }
+
+    if (role === 'supervisor') {
+      if (!kidsCircleDb.verifyAdmin(code, adminKey)) {
+        kidsPushLimiter.recordFailure(rateKey);
+        return res.status(403).json({ success: false, error: 'غير مصرح: مفتاح المشرف غير صحيح' });
+      }
+    } else {
+      if (!kidsCircleDb.verifyKidToken(code, kidId, kidToken)) {
+        kidsPushLimiter.recordFailure(rateKey);
+        return res.status(403).json({ success: false, error: 'غير مصرح: رمز الطفل غير صحيح' });
+      }
+    }
+
+    const saved = kidsPushStore.upsertSubscription({
+      circleCode: code,
+      role,
+      kidId: role === 'kid' ? String(kidId || '').trim() : undefined,
+      subscription,
+    });
+    if (!saved.ok) {
+      return res.status(400).json({ success: false, error: saved.error });
+    }
+    kidsPushLimiter.reset(rateKey);
+    return res.status(201).json({ success: true, count: saved.count });
+  });
+
+  app.post('/api/kids-circle/:code/push/unsubscribe', (req, res) => {
+    const code = normalizeCircleCode(req.params.code);
+    if (!code) {
+      return res.status(400).json({ success: false, error: 'كود الحلقة غير صالح' });
+    }
+    const { role, kidId, endpoint } = req.body || {};
+    const adminKey = req.body?.adminKey ?? req.get('x-admin-key');
+    const kidToken = req.body?.kidToken ?? req.get('x-kid-token');
+
+    if (role !== 'supervisor' && role !== 'kid') {
+      return res.status(400).json({ success: false, error: 'دور الاشتراك غير صالح' });
+    }
+
+    if (role === 'supervisor') {
+      if (!kidsCircleDb.verifyAdmin(code, adminKey)) {
+        return res.status(403).json({ success: false, error: 'غير مصرح: مفتاح المشرف غير صحيح' });
+      }
+    } else {
+      if (!kidsCircleDb.verifyKidToken(code, kidId, kidToken)) {
+        return res.status(403).json({ success: false, error: 'غير مصرح: رمز الطفل غير صحيح' });
+      }
+    }
+
+    const result = kidsPushStore.removeSubscription({
+      circleCode: code,
+      role,
+      kidId: role === 'kid' ? String(kidId || '').trim() : undefined,
+      endpoint,
+    });
+    return res.json({ success: true, removed: result.removed });
   });
 
   // ---------------------------------------------------------------------------
@@ -1117,11 +1430,17 @@ export async function startServer() {
   app.use(jsonErrorHandler);
 
   const server = app.listen(PORT, HOST, () => {
-    console.log(`Bayan Quran server running (${isProduction ? 'production' : 'development'}) on http://${HOST}:${PORT}`);
+    logServerEvent('info', 'server.started', {
+      mode: isProduction ? 'production' : 'development',
+      host: HOST,
+      port: PORT,
+    });
   });
 
   server.on('error', (err) => {
-    console.error('[server] listen error:', err);
+    logServerEvent('error', 'server.listen_error', {
+      message: err instanceof Error ? err.message : String(err),
+    });
     process.exit(1);
   });
 

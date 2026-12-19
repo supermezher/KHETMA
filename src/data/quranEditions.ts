@@ -1,5 +1,6 @@
 import { safeLocalStorage } from '../utils/safeStorage';
 import { READER_PREFS_KEY } from '../utils/userBackup';
+import { ensureMushafFontLoaded } from '../utils/fontLoader';
 
 export type RiwayahId = 'hafs' | 'warsh' | 'qalun' | 'doori' | 'shubah' | 'soosi';
 
@@ -193,6 +194,7 @@ export function getMushafFontCssStack(id?: MushafFontId | null): string {
 
 export function applyMushafFontCss(id: MushafFontId): void {
   if (typeof document === 'undefined') return;
+  ensureMushafFontLoaded(id);
   const stack = getMushafFontCssStack(id);
   document.documentElement.style.setProperty('--font-quran-active', stack);
 }

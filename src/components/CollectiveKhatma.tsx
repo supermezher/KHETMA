@@ -34,6 +34,7 @@ import {
   loadCloudKhatmaRoomDetail,
   loadCloudKhatmaRooms,
   saveKhatmaRoomToCloud,
+  subscribeCloudKhatmaRooms,
 } from '../data/firestoreCloudSync';
 
 const DEFAULT_JUZ_SURAS: Record<number, string> = {
@@ -226,6 +227,7 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
   // Firebase Cloud Persistence for Khatma Rooms
   const {
     user: cloudUser,
+    authReady: isCloudAuthReady,
     isSigningIn: isCloudSigningIn,
     signInWithGoogle,
     signOutUser,
@@ -1055,22 +1057,19 @@ export const CollectiveKhatma: React.FC<CollectiveKhatmaProps> = ({
   };
 
   useEffect(() => {
-    if (!cloudUser) {
+    if (!isCloudAuthReady || !cloudUser || !cloudUser.emailVerified) {
       setCloudRooms([]);
       return;
     }
-    let cancelled = false;
-    void loadCloudKhatmaRooms(cloudUser.uid)
-      .then((list) => {
-        if (!cancelled) setCloudRooms(list);
-      })
-      .catch(() => {
+    const unsubscribe = subscribeCloudKhatmaRooms(
+      cloudUser.uid,
+      (list) => setCloudRooms(list),
+      () => {
         // Non-fatal offline fallback
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [cloudUser]);
+      }
+    );
+    return () => unsubscribe();
+  }, [isCloudAuthReady, cloudUser]);
 
   const handleSaveKhatmaRoomToCloud = async () => {
     if (!cloudUser) return;
