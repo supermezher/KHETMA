@@ -41,6 +41,7 @@ import {
   Bell,
   BellOff,
   ShieldCheck,
+  WifiOff,
 } from 'lucide-react';
 import { SURAHS_LIST, getSurahDisplayName, getSurahFullTitle } from '../data/quranMetadata';
 import {
@@ -142,6 +143,14 @@ import {
   grantParentAudioConsent,
   hasParentAudioConsent,
 } from '../utils/privacyConsent';
+import {
+  QueuedKidVoiceSubmission,
+  enqueueOfflineSubmission,
+  flushOfflineQueueForKid,
+  isLikelyOfflineOrTransientError,
+  listOfflineSubmissions,
+  removeOfflineSubmission,
+} from '../utils/kidsOfflineQueue';
 import {
   getSavedCirclePushEndpoint,
   subscribeCirclePush,
@@ -312,10 +321,29 @@ export const KidsHifzSection: React.FC = () => {
   const [isPrivacyOpen, setIsPrivacyOpen] = useState<boolean>(false);
   const [deletingSubId, setDeletingSubId] = useState<string | null>(null);
   const [confirmDeleteSubId, setConfirmDeleteSubId] = useState<string | null>(null);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [queuedSubmissions, setQueuedSubmissions] = useState<QueuedKidVoiceSubmission[]>([]);
+  const [isSyncingQueue, setIsSyncingQueue] = useState<boolean>(false);
+  const autoCachedWirdKeyRef = useRef<string>('');
+  const flushingQueueRef = useRef<boolean>(false);
 
   useEffect(() => {
     setPushNotice(null);
   }, [viewMode]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   useEffect(() => {
     if (!supervisorSession) {
@@ -484,12 +512,42 @@ export const KidsHifzSection: React.FC = () => {
   useEffect(() => {
     let cancelled = false;
     void areAyahRefsCached(selectedReciter.serverKey, wirdAudioRefs).then((cached) => {
-      if (!cancelled) setIsWirdAudioCached(cached);
+      if (cancelled) return;
+      setIsWirdAudioCached(cached);
+      if (
+        !cached &&
+        viewMode === 'child' &&
+        isOnline &&
+        wirdAudioRefs.length > 0 &&
+        wirdAudioRefs.length <= 20
+      ) {
+        const key = `${selectedReciter.serverKey}:${currentWird.surahNumber}:${currentWird.startAyah}:${currentWird.endAyah}`;
+        if (autoCachedWirdKeyRef.current !== key) {
+          autoCachedWirdKeyRef.current = key;
+          void cacheAyahRefsBatch(selectedReciter.serverKey, wirdAudioRefs)
+            .then((res) => {
+              if (!cancelled && !res.aborted && res.failed === 0) {
+                setIsWirdAudioCached(true);
+              }
+            })
+            .catch(() => {
+              // Silent background pre-cache failure; user can retry manually
+            });
+        }
+      }
     });
     return () => {
       cancelled = true;
     };
-  }, [selectedReciter.serverKey, wirdAudioRefs]);
+  }, [
+    selectedReciter.serverKey,
+    wirdAudioRefs,
+    viewMode,
+    isOnline,
+    currentWird.surahNumber,
+    currentWird.startAyah,
+    currentWird.endAyah,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -1659,32 +1717,165 @@ export const KidsHifzSection: React.FC = () => {
     audioEl.play().catch(() => setPlayingRemoteAudioId(null));
   };
 
+  const activeLinkCircleCode = activeProfile.remoteLink?.circleCode;
+  const activeLinkKidId = activeProfile.remoteLink?.kidId;
+  const activeLinkKidToken = activeProfile.remoteLink?.kidToken;
+
+  const refreshQueuedSubmissions = useCallback(async () => {
+    if (!activeLinkCircleCode || !activeLinkKidId) {
+      setQueuedSubmissions([]);
+      return;
+    }
+    const items = await listOfflineSubmissions({
+      circleCode: activeLinkCircleCode,
+      kidId: activeLinkKidId,
+    });
+    setQueuedSubmissions(items);
+  }, [activeLinkCircleCode, activeLinkKidId]);
+
+  const handleFlushOfflineQueue = useCallback(
+    async (silent = false) => {
+      if (
+        !activeLinkCircleCode ||
+        !activeLinkKidId ||
+        !activeLinkKidToken ||
+        flushingQueueRef.current ||
+        !isOnline
+      ) {
+        return;
+      }
+      flushingQueueRef.current = true;
+      setIsSyncingQueue(true);
+      try {
+        const result = await flushOfflineQueueForKid({
+          circleCode: activeLinkCircleCode,
+          kidId: activeLinkKidId,
+          kidToken: activeLinkKidToken,
+          isOnline,
+          submitFn: submitKidVoiceRecitationApi,
+        });
+        setQueuedSubmissions(result.remaining);
+        if (result.synced.length > 0) {
+          setKidRemoteSubmissions((prev) => [...result.synced.reverse(), ...prev]);
+          setSubmissionNotice(
+            tr(
+              `تمت مزامنة ${toArabicIndic(result.synced.length)} تسجيلات محفوظة وإرسالها للمشرف بنجاح.`,
+              `Synced ${result.synced.length} queued recording(s) to the supervisor.`
+            )
+          );
+          if (activeProfile.soundEffectsEnabled) {
+            playKidEncouragementSound('star');
+          }
+        } else if (!silent && result.lastError) {
+          setMicError(result.lastError);
+        }
+        if (result.droppedPermanent > 0 && !silent) {
+          setMicError(
+            tr(
+              'تعذر إرسال أحد التسجيلات المحفوظة بسبب انتهاء صلاحية الرابط أو عدم قبول الملف.',
+              'One queued recording could not be sent due to an invalid link or file.'
+            )
+          );
+        }
+      } finally {
+        flushingQueueRef.current = false;
+        setIsSyncingQueue(false);
+      }
+    },
+    [
+      activeLinkCircleCode,
+      activeLinkKidId,
+      activeLinkKidToken,
+      isOnline,
+      activeProfile.soundEffectsEnabled,
+      tr,
+    ]
+  );
+
+  useEffect(() => {
+    void refreshQueuedSubmissions();
+  }, [refreshQueuedSubmissions]);
+
+  useEffect(() => {
+    if (isOnline && activeLinkCircleCode && activeLinkKidId && activeLinkKidToken) {
+      void handleFlushOfflineQueue(true);
+    }
+  }, [isOnline, activeLinkCircleCode, activeLinkKidId, activeLinkKidToken, handleFlushOfflineQueue]);
+
   const handleSendRecordedSubmission = async () => {
     if (!activeProfile.remoteLink || !recordedBlobRef.current) return;
     setMicError(null);
     setSubmissionNotice(null);
     setIsSendingSubmission(true);
+
+    let expectedText = '';
+    let dataUrl = '';
     try {
       const targetSurahAyahs =
         recordedAyahRange.surah === currentWird.surahNumber
           ? surahAyahs
           : (await getSurahData(recordedAyahRange.surah).catch(() => null))?.ayahs || [];
-      const expectedText =
+      expectedText =
         targetSurahAyahs.find((a) => a.numberInSurah === recordedAyahRange.ayah)?.text || '';
+      dataUrl = await blobToDataUrl(recordedBlobRef.current);
+    } catch {
+      setIsSendingSubmission(false);
+      setMicError(tr('تعذر تجهيز التسجيل الصوتي للحفظ أو الإرسال.', 'Could not prepare the voice recording.'));
+      return;
+    }
 
-      const dataUrl = await blobToDataUrl(recordedBlobRef.current);
+    const queuePayload = {
+      circleCode: activeProfile.remoteLink.circleCode,
+      kidId: activeProfile.remoteLink.kidId,
+      surahNumber: recordedAyahRange.surah,
+      ayahNumber: recordedAyahRange.ayah,
+      endAyahNumber: recordedAyahRange.ayah,
+      expectedAyahText: expectedText || undefined,
+      audioDataUrl: dataUrl,
+      mimeType: recordedAudioMime,
+      durationSec: recordedDurationSec,
+    };
+
+    const queueLocally = async () => {
+      const queued = await enqueueOfflineSubmission(queuePayload);
+      if (!queued.ok) {
+        setMicError(queued.error);
+        return;
+      }
+      await refreshQueuedSubmissions();
+      setSubmissionNotice(
+        tr(
+          'تم حفظ تسجيلك مؤقتاً على الجهاز وسيرسل للمشرف تلقائياً فور عودة الإنترنت.',
+          'Your recording is saved offline on this device and will auto-send when back online.'
+        )
+      );
+      if (activeProfile.soundEffectsEnabled) {
+        playKidEncouragementSound('star');
+      }
+    };
+
+    if (!isOnline) {
+      try {
+        await queueLocally();
+      } finally {
+        setIsSendingSubmission(false);
+      }
+      return;
+    }
+
+    try {
       const res = await submitKidVoiceRecitationApi(
         activeProfile.remoteLink.circleCode,
         activeProfile.remoteLink.kidId,
         activeProfile.remoteLink.kidToken,
         {
-          surahNumber: recordedAyahRange.surah,
-          ayahNumber: recordedAyahRange.ayah,
-          endAyahNumber: recordedAyahRange.ayah,
-          expectedAyahText: expectedText || undefined,
-          audioDataUrl: dataUrl,
-          mimeType: recordedAudioMime,
-          durationSec: recordedDurationSec,
+          surahNumber: queuePayload.surahNumber,
+          ayahNumber: queuePayload.ayahNumber,
+          endAyahNumber: queuePayload.endAyahNumber,
+          expectedAyahText: queuePayload.expectedAyahText,
+          audioDataUrl: queuePayload.audioDataUrl,
+          mimeType: queuePayload.mimeType,
+          durationSec: queuePayload.durationSec,
         }
       );
       setKidRemoteSubmissions((prev) => [res.submission, ...prev]);
@@ -1707,9 +1898,15 @@ export const KidsHifzSection: React.FC = () => {
         playKidEncouragementSound('star');
       }
     } catch (err) {
-      setMicError(
-        err instanceof Error ? err.message : tr('تعذر إرسال التسميع للمشرف', 'Could not send recitation to supervisor')
-      );
+      if (isLikelyOfflineOrTransientError(err, typeof navigator !== 'undefined' ? navigator.onLine : isOnline)) {
+        await queueLocally();
+      } else {
+        setMicError(
+          err instanceof Error
+            ? err.message
+            : tr('تعذر إرسال التسميع للمشرف', 'Could not send recitation to supervisor')
+        );
+      }
     } finally {
       setIsSendingSubmission(false);
     }
@@ -3864,6 +4061,58 @@ export const KidsHifzSection: React.FC = () => {
               {pushNotice.text}
             </p>
           )}
+          {(!isOnline || queuedSubmissions.length > 0) && (
+            <div className="w-full pt-2 mt-1 border-t border-[#D9B45A]/20 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex items-center gap-2 text-amber-800 dark:text-amber-200 font-semibold">
+                <WifiOff className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {!isOnline && queuedSubmissions.length > 0
+                    ? t(
+                        `أوفلاين · ${toArabicIndic(queuedSubmissions.length)} تسجيلات بانتظار المزامنة`,
+                        `Offline · ${queuedSubmissions.length} queued recording(s)`
+                      )
+                    : !isOnline
+                    ? t(
+                        'لا يوجد اتصال الآن — تُحفظ التسجيلات تلقائياً على الجهاز',
+                        'Offline — recordings will be queued locally'
+                      )
+                    : t(
+                        `${toArabicIndic(queuedSubmissions.length)} تسجيلات محفوظة جاهزة للإرسال للمشرف`,
+                        `${queuedSubmissions.length} queued recording(s) ready to sync`
+                      )}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {isOnline && queuedSubmissions.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={isSyncingQueue}
+                    onClick={() => void handleFlushOfflineQueue(false)}
+                    className="min-h-[30px] px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isSyncingQueue ? 'animate-spin' : ''}`} />
+                    <span>{isSyncingQueue ? t('جارٍ الإرسال...', 'Syncing...') : t('إرسال الآن', 'Sync Now')}</span>
+                  </button>
+                )}
+                {queuedSubmissions.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const newest = queuedSubmissions[queuedSubmissions.length - 1];
+                      if (!newest) return;
+                      await removeOfflineSubmission(newest.id);
+                      await refreshQueuedSubmissions();
+                    }}
+                    title={t('حذف آخر تسجيل من الانتظار', 'Remove last queued recording')}
+                    className="min-h-[30px] px-2 py-1 rounded-lg border border-rose-400/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-800 dark:text-rose-200 font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>{t('إزالة', 'Discard')}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -4654,6 +4903,7 @@ export const KidsHifzSection: React.FC = () => {
                 auth: { kidToken: activeProfile.remoteLink.kidToken },
                 onAfterDeleteRecordings: () => {
                   setRemoteSubmissions([]);
+                  setQueuedSubmissions([]);
                 },
                 onAfterLeaveCircle: () => {
                   updateActiveProfile((p) => ({
@@ -4662,6 +4912,7 @@ export const KidsHifzSection: React.FC = () => {
                     lastFeedbackText: undefined,
                   }));
                   setRemoteSubmissions([]);
+                  setQueuedSubmissions([]);
                 },
               }
             : null

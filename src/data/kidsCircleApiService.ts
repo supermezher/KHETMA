@@ -129,10 +129,14 @@ async function parseApiJson<T>(res: Response, fallbackError: string): Promise<T>
   try {
     data = (await res.json()) as T & { success?: boolean; error?: string };
   } catch {
-    throw new Error(fallbackError);
+    const err = new Error(fallbackError) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
   }
   if (!res.ok || (data && data.success === false)) {
-    throw new Error(data?.error || fallbackError);
+    const err = new Error(data?.error || fallbackError) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
   }
   return data;
 }

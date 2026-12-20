@@ -21,6 +21,10 @@ import {
   getParentAudioConsentRecord,
   revokeParentAudioConsent,
 } from '../utils/privacyConsent';
+import {
+  clearAllOfflineSubmissions,
+  clearOfflineSubmissionsForKid,
+} from '../utils/kidsOfflineQueue';
 
 export interface PrivacyKidsCircleContext {
   circleCode: string;
@@ -134,6 +138,7 @@ export const PrivacyCenterModal: React.FC<PrivacyCenterModalProps> = ({
         kidsContext.auth,
         { removeMember: false }
       );
+      await clearOfflineSubmissionsForKid(kidsContext.circleCode, kidsContext.kidId);
       setConfirmAction(null);
       kidsContext.onAfterDeleteRecordings?.();
       setFeedback({
@@ -168,6 +173,7 @@ export const PrivacyCenterModal: React.FC<PrivacyCenterModalProps> = ({
         kidsContext.auth,
         { removeMember: true }
       );
+      await clearOfflineSubmissionsForKid(kidsContext.circleCode, kidsContext.kidId);
       setConfirmAction(null);
       kidsContext.onAfterLeaveCircle?.();
       setFeedback({
@@ -220,6 +226,7 @@ export const PrivacyCenterModal: React.FC<PrivacyCenterModalProps> = ({
     setBusyAction('clear-local');
     const removed = clearAllLocalBayanData();
     revokeParentAudioConsent();
+    void clearAllOfflineSubmissions();
     setHasConsent(false);
     setConsentDate(null);
     setConfirmAction(null);
