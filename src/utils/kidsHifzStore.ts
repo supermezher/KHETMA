@@ -25,6 +25,13 @@ export interface KidsRemoteLink {
   supervisorName?: string;
 }
 
+export interface KidsReviewRecord {
+  lastReviewedDate: string; // YYYY-MM-DD local
+  intervalDays: number;
+  nextReviewDate: string; // YYYY-MM-DD local
+  reviewCount: number;
+}
+
 export interface KidsProfile {
   id: string;
   name: string;
@@ -34,6 +41,7 @@ export interface KidsProfile {
   completedSurahs: number[];
   ayahRepeatCounts: Record<string, number>; // "surah:ayah" -> total completed cycles
   retryRequestedKeys: string[]; // "surah:ayah" flagged by supervisor for gentle review
+  reviewSchedule?: Record<string, KidsReviewRecord>; // "surah:ayah" -> spaced repetition state
   dailyWird: KidsDailyWird;
   soundEffectsEnabled: boolean;
   createdAt: string;
@@ -177,6 +185,30 @@ export function sanitizeKidsHifzState(raw: unknown): KidsHifzState {
         retryRequestedKeys: Array.isArray(p.retryRequestedKeys)
           ? p.retryRequestedKeys.filter((k): k is string => typeof k === 'string')
           : [],
+        reviewSchedule: (() => {
+          if (!p.reviewSchedule || typeof p.reviewSchedule !== 'object') return undefined;
+          const clean: Record<string, KidsReviewRecord> = {};
+          const isoRe = /^\d{4}-\d{2}-\d{2}$/;
+          for (const [k, v] of Object.entries(p.reviewSchedule)) {
+            if (
+              !/^\d{1,3}:\d{1,3}$/.test(k) ||
+              !v ||
+              typeof v !== 'object' ||
+              !isoRe.test(String((v as KidsReviewRecord).nextReviewDate || '')) ||
+              !isoRe.test(String((v as KidsReviewRecord).lastReviewedDate || ''))
+            ) {
+              continue;
+            }
+            const rawRec = v as KidsReviewRecord;
+            clean[k] = {
+              lastReviewedDate: rawRec.lastReviewedDate,
+              intervalDays: Math.max(1, Math.min(60, Math.round(Number(rawRec.intervalDays) || 1))),
+              nextReviewDate: rawRec.nextReviewDate,
+              reviewCount: Math.max(0, Math.floor(Number(rawRec.reviewCount) || 0)),
+            };
+          }
+          return Object.keys(clean).length > 0 ? clean : undefined;
+        })(),
         dailyWird: {
           ...clamped,
           reciterId:
@@ -250,11 +282,26 @@ export function recordKidAyahCycle(
   let nextMastered = profile.masteredAyahKeys;
   let nextStars = profile.stars;
   let nextRetry = profile.retryRequestedKeys;
+  let nextSchedule = profile.reviewSchedule;
 
   if (completedFullTarget) {
     if (!profile.masteredAyahKeys.includes(key)) {
       nextMastered = [...profile.masteredAyahKeys, key];
       nextStars += 1;
+      const now = new Date();
+      const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const todayIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+      const tomorrowIso = `${tomorrow.getFullYear()}-${pad(tomorrow.getMonth() + 1)}-${pad(tomorrow.getDate())}`;
+      nextSchedule = {
+        ...(profile.reviewSchedule || {}),
+        [key]: {
+          lastReviewedDate: todayIso,
+          intervalDays: 1,
+          nextReviewDate: tomorrowIso,
+          reviewCount: 0,
+        },
+      };
     }
     nextRetry = profile.retryRequestedKeys.filter((k) => k !== key);
   }
@@ -282,6 +329,7 @@ export function recordKidAyahCycle(
     completedSurahs: nextCompletedSurahs,
     ayahRepeatCounts: nextCounts,
     retryRequestedKeys: nextRetry,
+    ...(nextSchedule ? { reviewSchedule: nextSchedule } : {}),
   };
 }
 
@@ -306,6 +354,25 @@ export function approveSurahWirdForKid(
   updated.retryRequestedKeys = updated.retryRequestedKeys.filter(
     (k) => !newKeys.includes(k)
   );
+  if (newKeys.length > 0) {
+    const now = new Date();
+    const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const todayIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const tomorrowIso = `${tomorrow.getFullYear()}-${pad(tomorrow.getMonth() + 1)}-${pad(tomorrow.getDate())}`;
+    const nextSchedule = { ...(updated.reviewSchedule || {}) };
+    for (const k of newKeys) {
+      if (!nextSchedule[k]) {
+        nextSchedule[k] = {
+          lastReviewedDate: todayIso,
+          intervalDays: 1,
+          nextReviewDate: tomorrowIso,
+          reviewCount: 0,
+        };
+      }
+    }
+    updated.reviewSchedule = nextSchedule;
+  }
 
   const meta = SURAHS_LIST.find((s) => s.number === clamped.surahNumber);
   if (meta && !updated.completedSurahs.includes(clamped.surahNumber)) {

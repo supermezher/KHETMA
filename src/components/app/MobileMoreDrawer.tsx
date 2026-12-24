@@ -3,6 +3,7 @@ import {
   Award,
   BookOpen,
   Calendar,
+  Compass,
   Flame,
   Globe,
   Heart,
@@ -37,6 +38,7 @@ interface MobileMoreDrawerProps {
   onOpenKhatmaPlanner: () => void;
   onOpenDockCustomize: () => void;
   onOpenPrivacyCenter: () => void;
+  onOpenOnboarding?: () => void;
 }
 
 export const MobileMoreDrawer: React.FC<MobileMoreDrawerProps> = ({
@@ -52,6 +54,7 @@ export const MobileMoreDrawer: React.FC<MobileMoreDrawerProps> = ({
   onOpenKhatmaPlanner,
   onOpenDockCustomize,
   onOpenPrivacyCenter,
+  onOpenOnboarding,
 }) => {
   const { lang, toggleLang, t } = useLanguage();
   const mobileMoreDrawerRef = useRef<HTMLDivElement | null>(null);
@@ -401,6 +404,19 @@ export const MobileMoreDrawer: React.FC<MobileMoreDrawerProps> = ({
                   <ShieldCheck className="w-3.5 h-3.5" />
                   <span>{t('الخصوصية', 'Privacy')}</span>
                 </button>
+                {onOpenOnboarding && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSetMobileMoreOpen(false);
+                      onOpenOnboarding();
+                    }}
+                    className="min-h-[40px] py-1.5 px-3 rounded-xl bg-[#1F3A6E]/10 dark:bg-[#1F3A6E]/40 border border-[#648CD4]/35 text-[#1F3A6E] dark:text-[#93B4EB] font-bold text-xs flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                  >
+                    <Compass className="w-3.5 h-3.5" />
+                    <span>{t('دليل البدء', 'Setup Guide')}</span>
+                  </button>
+                )}
               </div>
             </div>
           </div>

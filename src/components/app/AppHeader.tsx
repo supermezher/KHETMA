@@ -4,6 +4,7 @@ import {
   BookOpen,
   Calendar,
   ChevronDown,
+  Compass,
   Flame,
   Globe,
   Heart,
@@ -33,6 +34,7 @@ interface AppHeaderProps {
   onOpenKhatmaPlanner: () => void;
   onOpenDockCustomize: () => void;
   onOpenPrivacyCenter: () => void;
+  onOpenOnboarding?: () => void;
 }
 
 export const AppHeader: React.FC<AppHeaderProps> = ({
@@ -44,6 +46,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   onOpenKhatmaPlanner,
   onOpenDockCustomize,
   onOpenPrivacyCenter,
+  onOpenOnboarding,
 }) => {
   const { lang, toggleLang, t } = useLanguage();
   const [isDesktopMoreOpen, setIsDesktopMoreOpen] = useState<boolean>(false);
@@ -339,6 +342,27 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                       </div>
                     </div>
                   </button>
+                  {onOpenOnboarding && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setIsDesktopMoreOpen(false);
+                        onOpenOnboarding();
+                      }}
+                      className="w-full min-h-[44px] mt-1 text-start p-2 rounded-xl flex items-center gap-2.5 text-[#1B1A17] dark:text-[#E9E3D3] hover:bg-[#EFE6D1] dark:hover:bg-slate-800/80 transition-colors cursor-pointer text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                    >
+                      <span className="w-8 h-8 rounded-lg bg-[#1F3A6E]/10 dark:bg-[#D9B45A]/15 text-[#1F3A6E] dark:text-[#D9B45A] flex items-center justify-center shrink-0 border border-[#D9B45A]/25">
+                        <Compass className="w-4 h-4" />
+                      </span>
+                      <div>
+                        <div>{t('إعادة فتح دليل البدء', 'Reopen Setup Guide')}</div>
+                        <div className="text-[10px] text-[#5C5549] dark:text-slate-400 font-normal">
+                          {t('الهدف والرواية والقارئ والمظهر', 'Goal, Riwayah, reciter & theme')}
+                        </div>
+                      </div>
+                    </button>
+                  )}
                 </div>
               </div>
             )}

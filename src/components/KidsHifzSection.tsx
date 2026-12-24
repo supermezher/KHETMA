@@ -42,6 +42,7 @@ import {
   BellOff,
   ShieldCheck,
   WifiOff,
+  QrCode,
 } from 'lucide-react';
 import { SURAHS_LIST, getSurahDisplayName, getSurahFullTitle } from '../data/quranMetadata';
 import {
@@ -69,8 +70,13 @@ import {
 } from '../utils/voiceRecitationSession';
 import { toArabicIndic } from './khatma/KhatmaRing';
 import { AudioLevelMeter } from './AudioLevelMeter';
+import { KidsSmartReviewCard } from './KidsSmartReviewCard';
 import { formatLocalizedDigits, useLanguage } from '../utils/i18n';
 import { useModalFocusTrap } from '../utils/phase3Helpers';
+import {
+  KidsReviewSurahSuggestion,
+  completeKidSurahReview,
+} from '../utils/kidsSpacedRepetition';
 import {
   KidsAvatarId,
   KidsDailyWird,
@@ -137,6 +143,7 @@ import {
 } from '../data/firebaseMediaStorage';
 import { CircleSupervisorAnalytics } from './CircleSupervisorAnalytics';
 import { KidsCertificateModal } from './KidsCertificateModal';
+import { KidsCircleInviteModal } from './KidsCircleInviteModal';
 import { ParentAudioConsentModal } from './ParentAudioConsentModal';
 import { PrivacyCenterModal } from './PrivacyCenterModal';
 import {
@@ -319,6 +326,7 @@ export const KidsHifzSection: React.FC = () => {
   const [pushNotice, setPushNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [isParentConsentOpen, setIsParentConsentOpen] = useState<boolean>(false);
   const [isPrivacyOpen, setIsPrivacyOpen] = useState<boolean>(false);
+  const [isInvitePosterOpen, setIsInvitePosterOpen] = useState<boolean>(false);
   const [deletingSubId, setDeletingSubId] = useState<string | null>(null);
   const [confirmDeleteSubId, setConfirmDeleteSubId] = useState<string | null>(null);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
@@ -2761,6 +2769,20 @@ export const KidsHifzSection: React.FC = () => {
                         <Copy className="w-3.5 h-3.5 text-[#6B6251] dark:text-slate-400" />
                       )}
                     </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setIsInvitePosterOpen(true)}
+                      className="sm:col-span-2 min-h-[44px] px-4 py-2.5 rounded-xl bg-[#1F3A6E] hover:bg-[#192f59] border border-[#D9B45A]/55 text-xs font-bold text-[#F6EFDD] flex items-center justify-center gap-2 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                    >
+                      <QrCode className="w-4 h-4 text-[#D9B45A]" />
+                      <span>
+                        {t(
+                          'بطاقة دعوة الحلقة القابلة للطباعة والمشاركة (QR + كود)',
+                          'Printable Circle Invite Poster & QR Code'
+                        )}
+                      </span>
+                    </button>
                   </div>
                 </div>
 
@@ -3826,6 +3848,15 @@ export const KidsHifzSection: React.FC = () => {
           data={certificateModal?.data ?? null}
           initialMode={certificateModal?.initialMode ?? 'certificate'}
         />
+        {supervisorSession && (
+          <KidsCircleInviteModal
+            isOpen={isInvitePosterOpen}
+            onClose={() => setIsInvitePosterOpen(false)}
+            circleCode={supervisorSession.circleCode}
+            circleTitle={supervisorSession.title}
+            supervisorName={supervisorSession.supervisorName}
+          />
+        )}
         <PrivacyCenterModal
           isOpen={isPrivacyOpen}
           onClose={() => setIsPrivacyOpen(false)}
@@ -4115,6 +4146,33 @@ export const KidsHifzSection: React.FC = () => {
           )}
         </div>
       )}
+
+      {/* Kids Spaced Repetition Smart Review Card */}
+      <KidsSmartReviewCard
+        profile={activeProfile}
+        onStartReview={(suggestion: KidsReviewSurahSuggestion) => {
+          handleUpdateWird({
+            surahNumber: suggestion.surahNumber,
+            startAyah: suggestion.startAyah,
+            endAyah: suggestion.endAyah,
+          });
+        }}
+        onCompleteReview={(suggestion: KidsReviewSurahSuggestion) => {
+          const ayahList =
+            suggestion.dueAyahNumbers.length > 0
+              ? suggestion.dueAyahNumbers
+              : Array.from(
+                  { length: suggestion.endAyah - suggestion.startAyah + 1 },
+                  (_, i) => suggestion.startAyah + i
+                );
+          updateActiveProfile((p) => {
+            return completeKidSurahReview(p, suggestion.surahNumber, ayahList).updatedProfile;
+          });
+          if (suggestion.dueCount > 0 && activeProfile.soundEffectsEnabled) {
+            playKidEncouragementSound('star');
+          }
+        }}
+      />
 
       {/* Visual Stars Progress Strip for Today's Wird */}
       <div className="flex items-center justify-center flex-wrap gap-2 px-2">

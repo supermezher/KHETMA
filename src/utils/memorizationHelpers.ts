@@ -5,7 +5,7 @@ import { splitArabicGraphemeClusters } from './tajweedParser';
 
 export type MemorizationRepeatTarget = 1 | 2 | 3 | 'loop';
 export type HidePattern = 'first-word-only' | 'first-letter' | 'alternate-words' | 'all-blank';
-export type StudyTab = 'recite' | 'linking-quiz';
+export type StudyTab = 'recite' | 'linking-quiz' | 'review-schedule';
 export type QuizMode = 'next-ayah' | 'fill-blank';
 export type SrsRating = 'needs-review' | 'good' | 'mastered';
 export type HifzScopeMode = 'ayah-range' | 'mushaf-page';

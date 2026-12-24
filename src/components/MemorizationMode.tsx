@@ -17,7 +17,15 @@ import {
 } from '../utils/voiceRecitationSession';
 import { toArabicIndic } from './khatma/KhatmaRing';
 import { AudioLevelMeter } from './AudioLevelMeter';
+import { SpacedRepetitionPanel } from './SpacedRepetitionPanel';
 import { formatLocalizedDigits, useLanguage } from '../utils/i18n';
+import {
+  buildGlobalSrsSchedule,
+  computeNextLadderSrsState,
+  consumePendingMemorizationTab,
+  notifySrsUpdated,
+  snoozeSrsRecord,
+} from '../utils/spacedRepetition';
 import {
   MemorizationRepeatTarget,
   HidePattern,
@@ -158,9 +166,14 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
     ? getSurahDisplayName(currentSurahMeta, lang)
     : surahName;
 
-  const [studyTab, setStudyTab] = useState<StudyTab>('recite');
+  const [studyTab, setStudyTab] = useState<StudyTab>(() => consumePendingMemorizationTab() || 'recite');
   const [quizMode, setQuizMode] = useState<QuizMode>('next-ayah');
   const [onlyDueFilter, setOnlyDueFilter] = useState<boolean>(false);
+  const pendingReviewTargetRef = useRef<{
+    surahNumber: number;
+    startAyah: number;
+    onlyDue: boolean;
+  } | null>(null);
 
   const surahPageSpans = useMemo(() => buildSurahPageSpans(ayahs), [ayahs]);
 
@@ -352,10 +365,27 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
         setPageJumpInput(String(surahPageSpans[0].pageNumber));
       }
     }
+    const pendingReview = pendingReviewTargetRef.current;
+    if (pendingReview && pendingReview.surahNumber === surahNumber) {
+      pendingReviewTargetRef.current = null;
+      const clampedStart = Math.max(
+        ayahs[0]?.numberInSurah ?? 1,
+        Math.min(ayahs[ayahs.length - 1]?.numberInSurah ?? 1, pendingReview.startAyah)
+      );
+      const lastNum = ayahs[ayahs.length - 1]?.numberInSurah ?? clampedStart;
+      setScopeMode('ayah-range');
+      scopeModeRef.current = 'ayah-range';
+      setRangeStart(pendingReview.onlyDue ? (ayahs[0]?.numberInSurah ?? 1) : clampedStart);
+      setRangeEnd(pendingReview.onlyDue ? lastNum : Math.min(lastNum, clampedStart + 6));
+      setOnlyDueFilter(pendingReview.onlyDue);
+      setStudyTab('recite');
+      onFocusAyah?.(clampedStart);
+    } else {
+      setOnlyDueFilter(false);
+    }
     setCurrentIdx(0);
     setRevealedWordIndices(new Set());
     setPageRevealedMap({});
-    setOnlyDueFilter(false);
     setQuizIndex(0);
     setSelectedQuizAnswer(null);
     setQuizScore({ correct: 0, total: 0 });
@@ -1003,6 +1033,11 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
     setRevealedWordIndices(new Set());
   };
 
+  const globalDueCount = useMemo(
+    () => buildGlobalSrsSchedule(srsMap).dueNowTotal,
+    [srsMap]
+  );
+
   const setAyahMastery = (status: SrsRating) => {
     if (!currentAyah) return;
     const key = `${surahNumber}:${currentAyah.numberInSurah}`;
@@ -1011,6 +1046,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
       const updated = { ...prev, [key]: nextRecord };
       safeLocalStorage.setJSON(SRS_STORAGE_KEY, updated);
       notifyPersonalDataChanged('srs');
+      notifySrsUpdated();
       return updated;
     });
     if (safeIdx < activeAyahList.length - 1) {
@@ -1028,6 +1064,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
       }
       safeLocalStorage.setJSON(SRS_STORAGE_KEY, updated);
       notifyPersonalDataChanged('srs');
+      notifySrsUpdated();
       return updated;
     });
     if (status === 'mastered') {
@@ -1036,6 +1073,62 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
         recordMushafPageReadInWird(activePageSpan.pageNumber);
       }
     }
+  };
+
+  const handleScheduleRateAyah = (targetSurah: number, ayahNum: number, rating: SrsRating) => {
+    const key = `${targetSurah}:${ayahNum}`;
+    setSrsMap((prev) => {
+      const updated = { ...prev, [key]: computeNextLadderSrsState(prev[key], rating) };
+      safeLocalStorage.setJSON(SRS_STORAGE_KEY, updated);
+      notifyPersonalDataChanged('srs');
+      notifySrsUpdated();
+      return updated;
+    });
+  };
+
+  const handleScheduleSnoozeAyah = (targetSurah: number, ayahNum: number, days: number) => {
+    const key = `${targetSurah}:${ayahNum}`;
+    setSrsMap((prev) => {
+      const existing = prev[key];
+      if (!existing) return prev;
+      const updated = { ...prev, [key]: snoozeSrsRecord(existing, days) };
+      safeLocalStorage.setJSON(SRS_STORAGE_KEY, updated);
+      notifyPersonalDataChanged('srs');
+      notifySrsUpdated();
+      return updated;
+    });
+  };
+
+  const handleScheduleRemoveAyah = (targetSurah: number, ayahNum: number) => {
+    const key = `${targetSurah}:${ayahNum}`;
+    setSrsMap((prev) => {
+      if (!(key in prev)) return prev;
+      const updated = { ...prev };
+      delete updated[key];
+      safeLocalStorage.setJSON(SRS_STORAGE_KEY, updated);
+      notifyPersonalDataChanged('srs');
+      notifySrsUpdated();
+      return updated;
+    });
+  };
+
+  const handleStartSurahReview = (targetSurah: number, startAyah: number, onlyDue: boolean) => {
+    if (targetSurah === surahNumber) {
+      const firstNum = ayahs[0]?.numberInSurah ?? 1;
+      const lastNum = ayahs[ayahs.length - 1]?.numberInSurah ?? startAyah;
+      const clampedStart = Math.max(firstNum, Math.min(lastNum, startAyah));
+      setScopeMode('ayah-range');
+      scopeModeRef.current = 'ayah-range';
+      setRangeStart(onlyDue ? firstNum : clampedStart);
+      setRangeEnd(onlyDue ? lastNum : Math.min(lastNum, clampedStart + 6));
+      setOnlyDueFilter(onlyDue);
+      setCurrentIdx(0);
+      setStudyTab('recite');
+      onFocusAyah?.(clampedStart);
+      return;
+    }
+    pendingReviewTargetRef.current = { surahNumber: targetSurah, startAyah, onlyDue };
+    onChangeSurah?.(targetSurah);
   };
 
   const handleToggleVoiceCheck = () => {
@@ -1340,6 +1433,7 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
         const updated = { ...prev, [key]: computeNextSrsState(prev[key], 'needs-review') };
         safeLocalStorage.setJSON(SRS_STORAGE_KEY, updated);
         notifyPersonalDataChanged('srs');
+        notifySrsUpdated();
         return updated;
       });
     }
@@ -1473,6 +1567,18 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
                     disabled: !canQuiz,
                     icon: <BrainCircuit className="w-3.5 h-3.5 text-[#D9B45A]" />,
                   },
+                  {
+                    id: 'review-schedule' as const,
+                    label:
+                      globalDueCount > 0
+                        ? t(
+                            `جدول المراجعة (${formatLocalizedDigits(globalDueCount, lang)})`,
+                            `Review Plan (${globalDueCount})`
+                          )
+                        : t('جدول المراجعة', 'Review Plan'),
+                    disabled: false,
+                    icon: <CalendarClock className="w-3.5 h-3.5 text-[#D9B45A]" />,
+                  },
                 ]
               ).map((tab, idx, arr) => {
                 const isSelected = studyTab === tab.id;
@@ -1535,6 +1641,8 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
           </div>
         </div>
 
+        {studyTab !== 'review-schedule' && (
+        <>
         {/* Guided 3-Step Progressive Flow */}
         <div
           aria-label={t('خطوات التسميع المتدرج', 'Progressive memorization steps')}
@@ -2083,8 +2191,28 @@ export const MemorizationMode: React.FC<MemorizationModeProps> = ({
             </div>
           )}
         </div>
+        </>
+        )}
 
-        {studyTab === 'recite' ? (
+        {studyTab === 'review-schedule' ? (
+          <div
+            role="tabpanel"
+            id="hifz-study-panel-review-schedule"
+            aria-labelledby="hifz-study-tab-review-schedule"
+            className="flex-1 flex flex-col"
+          >
+            <SpacedRepetitionPanel
+              srsMap={srsMap}
+              currentSurahNumber={surahNumber}
+              currentSurahName={displaySurahName}
+              onRateAyah={handleScheduleRateAyah}
+              onSnoozeAyah={handleScheduleSnoozeAyah}
+              onRemoveAyah={handleScheduleRemoveAyah}
+              onStartSurahReview={handleStartSurahReview}
+              onBackToRecite={() => handleSwitchTab('recite')}
+            />
+          </div>
+        ) : studyTab === 'recite' ? (
           <div
             role="tabpanel"
             id="hifz-study-panel-recite"

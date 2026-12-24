@@ -33,6 +33,8 @@ import { QuranReader } from './components/QuranReader';
 import type { JournalNotePayload } from './components/TadabburModal';
 import { AppHeader } from './components/app/AppHeader';
 import { PrivacyCenterModal } from './components/PrivacyCenterModal';
+import { FirstRunOnboardingModal } from './components/FirstRunOnboardingModal';
+import { TodayPathCard } from './components/TodayPathCard';
 import { DockCustomizeModal } from './components/app/DockCustomizeModal';
 import {
   LazySectionBoundary,
@@ -54,6 +56,10 @@ import { SURAHS_LIST } from './data/quranMetadata';
 import { cleanupLegacySurahLocalStorage } from './data/quranService';
 import { RECITERS_LIST, Reciter, getDefaultReciterForRiwayah } from './data/reciters';
 import { useAutoCloudBackup } from './hooks/useAutoCloudBackup';
+import {
+  markOnboardingCompleted,
+  shouldShowFirstRunOnboarding,
+} from './utils/onboarding';
 import { useSurahReaderState } from './hooks/useSurahReaderState';
 import {
   APP_THEME_EVENT,
@@ -64,6 +70,7 @@ import {
 } from './utils/appTheme';
 import { LanguageProvider, formatLocalizedDigits, useLanguage } from './utils/i18n';
 import { setPendingMushafPageTarget } from './utils/memorizationHelpers';
+import { setPendingMemorizationTab } from './utils/spacedRepetition';
 import {
   KhatmaPlan,
   PERSONAL_KHATMA_EVENT,
@@ -162,6 +169,9 @@ function AppContent() {
   const [isMobileMoreOpen, setIsMobileMoreOpen] = useState<boolean>(false);
   const [isDockCustomizeOpen, setIsDockCustomizeOpen] = useState<boolean>(false);
   const [isPrivacyCenterOpen, setIsPrivacyCenterOpen] = useState<boolean>(false);
+  const [isOnboardingOpen, setIsOnboardingOpen] = useState<boolean>(() =>
+    shouldShowFirstRunOnboarding()
+  );
   const [isTajweedLegendOpen, setIsTajweedLegendOpen] = useState<boolean>(false);
   const [isKhatmaPlannerOpen, setIsKhatmaPlannerOpen] = useState<boolean>(false);
   const [isSurahPickerOpen, setIsSurahPickerOpen] = useState<boolean>(false);
@@ -681,6 +691,36 @@ function AppContent() {
           }}
           onOpenDockCustomize={() => setIsDockCustomizeOpen(true)}
           onOpenPrivacyCenter={() => setIsPrivacyCenterOpen(true)}
+          onOpenOnboarding={() => setIsOnboardingOpen(true)}
+        />
+      )}
+
+      {/* Unified Today's Path Summary Card (non-sticky, collapsible, hidden in fullscreen) */}
+      {activeView === 'mushaf' && !reader.isFullScreenReading && (
+        <TodayPathCard
+          currentSurahNumber={reader.currentSurahNumber}
+          activeAyahNumber={reader.activeAyahNumber}
+          activePageNumber={
+            reader.surahData?.ayahs.find((a) => a.numberInSurah === reader.activeAyahNumber)?.page
+          }
+          savedResumePos={reader.savedResumePos}
+          personalKhatmaPlan={personalKhatmaPlan}
+          onContinueReading={(surahNum, ayahNum) => {
+            reader.handleNavigateToAyah(surahNum, ayahNum);
+          }}
+          onOpenKhatmaPlanner={() => {
+            setPersonalKhatmaPlan(loadPersonalKhatmaPlan());
+            setIsKhatmaPlannerOpen(true);
+          }}
+          onOpenReviewSchedule={(surahNum) => {
+            setPendingMemorizationTab('review-schedule');
+            if (surahNum && surahNum !== reader.currentSurahNumber) {
+              reader.setCurrentSurahNumber(surahNum);
+            }
+            reader.setIsMushafAudioSheetOpen(false);
+            setActiveView('memorization');
+          }}
+          onReopenOnboarding={() => setIsOnboardingOpen(true)}
         />
       )}
 
@@ -1187,6 +1227,7 @@ function AppContent() {
         }}
         onOpenDockCustomize={() => setIsDockCustomizeOpen(true)}
         onOpenPrivacyCenter={() => setIsPrivacyCenterOpen(true)}
+        onOpenOnboarding={() => setIsOnboardingOpen(true)}
       />
 
       <SurahPickerModal
@@ -1375,6 +1416,28 @@ function AppContent() {
         onLocalDataCleared={() => {
           setJournalNotes([]);
           window.location.reload();
+        }}
+      />
+
+      <FirstRunOnboardingModal
+        isOpen={isOnboardingOpen}
+        appTheme={appTheme}
+        riwayah={riwayah}
+        selectedReciter={selectedReciter}
+        onSelectTheme={(nextTheme) => {
+          setAppTheme(nextTheme);
+          saveAppTheme(nextTheme);
+        }}
+        onChangeRiwayah={handleChangeRiwayah}
+        onSelectReciter={(r) => setSelectedReciter(r)}
+        onComplete={(goal) => {
+          markOnboardingCompleted({ goal });
+          setIsOnboardingOpen(false);
+          setActiveView(goal);
+        }}
+        onSkip={() => {
+          markOnboardingCompleted({ skipped: true });
+          setIsOnboardingOpen(false);
         }}
       />
     </div>
