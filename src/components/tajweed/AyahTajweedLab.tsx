@@ -8,8 +8,10 @@ import {
   TajweedRuleType,
   TajweedToken,
   alignUthmaniWithTajweed,
+  copyTextWithoutZwjHandler,
   getTajweedTokenTooltip,
   parseWordTajweed,
+  renderSafariSafeWordTokens,
 } from '../../utils/tajweedParser';
 import {
   BookOpen,
@@ -486,7 +488,10 @@ export const AyahTajweedLab: React.FC<AyahTajweedLabProps> = ({
               lang="ar"
               className="p-5 sm:p-7 rounded-2xl bg-[#0b1117] border border-[#1F3A6E]/35 dark:border-slate-800/90 text-center shadow-inner"
             >
-              <p className="font-quran text-2xl sm:text-3xl leading-[2.6] text-slate-100 select-text">
+              <p
+                onCopy={copyTextWithoutZwjHandler}
+                className="font-quran text-2xl sm:text-3xl leading-[2.6] text-slate-100 select-text"
+              >
                 {parsedWords.map((wordTokens, wIdx) => {
                   const isWordSelected = selectedWordIndex === wIdx;
                   const hasMatchingRule =
@@ -508,40 +513,25 @@ export const AyahTajweedLab: React.FC<AyahTajweedLabProps> = ({
                         }`}
                         title={isEnglish ? 'Tap to inspect this word’s Tajweed rules' : 'اضغط لعرض تحليل أحكام هذه الكلمة'}
                       >
-                        {wordTokens.map((tok, tIdx) => {
-                          const isRuleMatched =
-                            tok.rule &&
-                            (isolationFilter === 'all' || activeFilterRules.includes(tok.rule));
-
-                          if (!tok.rule) {
-                            return (
-                              <span
-                                key={tIdx}
-                                className={
-                                  isolationFilter !== 'all' && !hasMatchingRule
-                                    ? 'text-slate-500'
-                                    : undefined
-                                }
-                              >
-                                {tok.text}
-                              </span>
-                            );
-                          }
-
-                          const meta = RULE_DISPLAY_META[tok.rule];
-                          if (!isRuleMatched) {
-                            return (
-                              <span key={tIdx} className="text-slate-500">
-                                {tok.text}
-                              </span>
-                            );
-                          }
-
-                          return (
-                            <span key={tIdx} className={meta.cssClass} title={getTajweedTokenTooltip(tok, lang)}>
-                              {tok.text}
-                            </span>
-                          );
+                        {renderSafariSafeWordTokens(wordTokens, {
+                          lang,
+                          getClassName: (tok) => {
+                            if (!tok.rule) {
+                              return isolationFilter !== 'all' && !hasMatchingRule
+                                ? 'text-slate-500'
+                                : undefined;
+                            }
+                            const isRuleMatched =
+                              isolationFilter === 'all' || activeFilterRules.includes(tok.rule);
+                            if (!isRuleMatched) return 'text-slate-500';
+                            return RULE_DISPLAY_META[tok.rule].cssClass;
+                          },
+                          getTooltip: (tok) => {
+                            if (!tok.rule) return undefined;
+                            const isRuleMatched =
+                              isolationFilter === 'all' || activeFilterRules.includes(tok.rule);
+                            return isRuleMatched ? getTajweedTokenTooltip(tok, lang) : undefined;
+                          },
                         })}
                       </button>
                       {wIdx < parsedWords.length - 1 && ' '}

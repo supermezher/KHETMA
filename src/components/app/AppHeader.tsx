@@ -133,8 +133,15 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
           }}
           className="flex items-center gap-2.5 cursor-pointer group whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] rounded-xl p-1 -ms-1"
         >
-          <span className="w-9 h-9 rounded-xl bg-gradient-to-tr from-[#1F3A6E] to-[#2E5499] border border-[#D9B45A]/45 flex items-center justify-center text-[#D9B45A] shadow-md font-bold text-lg font-kufi group-hover:scale-105 transition-transform">
-            ب
+          <span className="w-9 h-9 rounded-xl overflow-hidden bg-[#07213a] border border-[#D9B45A]/50 flex items-center justify-center shadow-md group-hover:scale-105 transition-transform shrink-0">
+            <img
+              src="/bayan-logo-mark.png?v=2"
+              alt=""
+              width={36}
+              height={36}
+              className="w-full h-full object-cover"
+              decoding="async"
+            />
           </span>
           <span className="font-bold text-lg text-[#1B1A17] dark:text-[#F6EFDD] font-kufi tracking-tight">
             {t('بَيَان', 'Bayan')}

@@ -143,7 +143,7 @@ export const AyahSpan = React.memo<AyahSpanProps>(
         } ${highlightClass}`}
         style={{ fontSize: `${fontSize}px`, lineHeight: `${lineHeightPx}px` }}
       >
-        {renderTajweedText(cleanText, isTajweedActive, undefined, activeWordIndex, cleanTajweed)}
+        {renderTajweedText(cleanText, isTajweedActive, undefined, activeWordIndex, cleanTajweed, lang)}
         <button
           type="button"
           onClick={(e) => {

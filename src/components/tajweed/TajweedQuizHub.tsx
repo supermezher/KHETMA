@@ -11,7 +11,13 @@ import {
 } from '../../data/tajweedRules';
 import { RECITERS_LIST, Reciter, getAyahAudioUrl, getReciterDisplayName } from '../../data/reciters';
 import { SURAHS_LIST, getSurahDisplayName } from '../../data/quranMetadata';
-import { alignUthmaniWithTajweed, getTajweedTokenTooltip } from '../../utils/tajweedParser';
+import {
+  alignUthmaniWithTajweed,
+  copyTextWithoutZwjHandler,
+  getRuleClass,
+  getTajweedTokenTooltip,
+  renderSafariSafeWordTokens,
+} from '../../utils/tajweedParser';
 import { safeLocalStorage } from '../../utils/safeStorage';
 import { formatLocalizedDigits, useLanguage } from '../../utils/i18n';
 import { handleTabListKeyNavigation } from '../../utils/phase9Helpers';
@@ -904,6 +910,7 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
                 <p
                   dir="rtl"
                   lang="ar"
+                  onCopy={copyTextWithoutZwjHandler}
                   className="font-quran text-2xl sm:text-3xl leading-[2.6] text-[#1B1A17] dark:text-slate-100"
                 >
                   {spotWords.map((wordTokens, wIdx) => {
@@ -933,43 +940,12 @@ export const TajweedQuizHub: React.FC<TajweedQuizHubProps> = ({
                           onClick={() => handleChooseSpotWord(currentQuestion, wIdx)}
                           className={`inline rounded-lg px-1.5 py-0.5 transition-colors cursor-pointer disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${wordClass}`}
                         >
-                          {wordTokens.map((tok, tIdx) => {
-                            if (currentAnswer && tok.rule) {
-                              const cls =
-                                tok.rule === 'silent'
-                                  ? 'tajweed-silent'
-                                  : tok.rule === 'ghunnah'
-                                  ? 'tajweed-ghunnah'
-                                  : tok.rule === 'ikhfa'
-                                  ? 'tajweed-ikhfa'
-                                  : tok.rule === 'idgham'
-                                  ? 'tajweed-idgham'
-                                  : tok.rule === 'iqlab'
-                                  ? 'tajweed-iqlab'
-                                  : tok.rule === 'qalqalah'
-                                  ? 'tajweed-qalqalah'
-                                  : tok.rule === 'madd-lazim'
-                                  ? 'tajweed-madd-lazim'
-                                  : tok.rule === 'madd-wajib'
-                                  ? 'tajweed-madd-wajib'
-                                  : tok.rule === 'madd-arid'
-                                  ? 'tajweed-madd-arid'
-                                  : tok.rule === 'madd-tabeei'
-                                  ? 'tajweed-madd-tabeei'
-                                  : tok.rule === 'madd-badal'
-                                  ? 'tajweed-madd-badal'
-                                  : 'tajweed-tafkheem';
-                              return (
-                                <span
-                                  key={tIdx}
-                                  className={cls}
-                                  title={getTajweedTokenTooltip(tok, lang)}
-                                >
-                                  {tok.text}
-                                </span>
-                              );
-                            }
-                            return <React.Fragment key={tIdx}>{tok.text}</React.Fragment>;
+                          {renderSafariSafeWordTokens(wordTokens, {
+                            lang,
+                            getClassName: (tok) =>
+                              currentAnswer && tok.rule ? getRuleClass(tok.rule) || undefined : undefined,
+                            getTooltip: (tok) =>
+                              currentAnswer && tok.rule ? getTajweedTokenTooltip(tok, lang) : undefined,
                           })}
                         </button>
                         {wIdx < spotWords.length - 1 && ' '}

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, SlidersHorizontal } from 'lucide-react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { AppLanguage, formatLocalizedDigits, useLanguage } from '../utils/i18n';
 import {
   clampCircularMomentumSlots,
@@ -87,11 +87,45 @@ export const CircularGlassDock: React.FC<CircularGlassDockProps> = ({
   const [isDialDragging, setIsDialDragging] = useState<boolean>(false);
   const dialOffsetRef = useRef<number>(0);
   const dialTrackRef = useRef<HTMLDivElement | null>(null);
+  const dockNavRef = useRef<HTMLElement | null>(null);
   const dialAnimFrameRef = useRef<number | null>(null);
   const suppressDialClickUntilRef = useRef<number>(0);
   const lastDialWheelRef = useRef<number>(0);
   const prevActiveItemIdRef = useRef<string | undefined>(activeItemId);
   const longPressTimerRef = useRef<NodeJS.Timeout | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const node = dockNavRef.current;
+    const rootStyle = document.documentElement.style;
+    if (!node || isChromeHidden) {
+      rootStyle.removeProperty('--bayan-dock-top');
+      return;
+    }
+
+    const updateDockTop = () => {
+      const rect = node.getBoundingClientRect();
+      const bottomPx = parseFloat(window.getComputedStyle(node).bottom) || 12;
+      const totalClearance = Math.ceil(rect.height + bottomPx);
+      rootStyle.setProperty('--bayan-dock-top', `${totalClearance}px`);
+    };
+
+    updateDockTop();
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(updateDockTop);
+      observer.observe(node);
+    }
+    window.addEventListener('resize', updateDockTop);
+    window.addEventListener('orientationchange', updateDockTop);
+
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', updateDockTop);
+      window.removeEventListener('orientationchange', updateDockTop);
+      rootStyle.removeProperty('--bayan-dock-top');
+    };
+  }, [isChromeHidden, showAudioProgress, items.length, onCustomize]);
 
   const startItemLongPress = useCallback(
     (item: CircularDockItem) => {
@@ -320,6 +354,7 @@ export const CircularGlassDock: React.FC<CircularGlassDockProps> = ({
 
   return (
     <nav
+      ref={dockNavRef}
       aria-label={ariaLabel}
       onTouchStart={(e) => e.stopPropagation()}
       onTouchMove={(e) => e.stopPropagation()}
@@ -349,12 +384,14 @@ export const CircularGlassDock: React.FC<CircularGlassDockProps> = ({
           aria-pressed={primaryCta.isActive}
           aria-label={primaryCta.ariaLabel || primaryCta.title}
           title={primaryCta.title}
-          className={`w-[20%] min-w-[64px] max-w-[82px] shrink-0 min-h-[50px] rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
+          className={`w-[20%] min-w-[64px] max-w-[82px] shrink-0 min-h-[50px] rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
             primaryCta.isActive
               ? isLightSurface
-                ? 'bg-[#1F3A6E] text-[#F6EFDD]'
-                : 'bg-[#1F3A6E]/80 text-[#D9B45A] border border-[#D9B45A]/35'
-              : 'hover:bg-current/5'
+                ? 'bg-[#1F3A6E] text-[#D9B45A] ring-2 ring-[#D9B45A]/75 shadow-md'
+                : 'bg-[#1F3A6E] text-[#D9B45A] border border-[#D9B45A]/65 ring-1 ring-[#D9B45A]/45 shadow-md'
+              : isLightSurface
+              ? 'bg-[#1F3A6E] hover:bg-[#274886] text-[#F6EFDD]'
+              : 'bg-[#1F3A6E]/90 hover:bg-[#274886] text-[#F6EFDD] border border-[#D9B45A]/30'
           }`}
         >
           {primaryCta.icon}
@@ -480,58 +517,35 @@ export const CircularGlassDock: React.FC<CircularGlassDockProps> = ({
         </button>
       </div>
 
-      {/* Subtle Swipe-Wave Indicator & Reorder Action Row */}
-      {(dialWaveCount > 1 || onCustomize) && (
-        <div className="flex items-center px-2 pb-1.5 -mt-0.5 gap-2">
-          {onCustomize ? (
-            <button
-              type="button"
-              onClick={onCustomize}
-              aria-label={t('تخصيص وترتيب الشريط', 'Customize & reorder dock')}
-              title={t('تخصيص وترتيب أقسام الشريط الدائري', 'Customize & reorder dock sections')}
-              className={`min-h-[32px] px-2.5 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold flex items-center gap-1.5 border transition-all cursor-pointer shrink-0 shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A] ${
-                isLightSurface
-                  ? 'bg-[#EFE6D1]/90 hover:bg-[#E4D7BA] border-[#8A6418]/25 text-[#1B1A17]'
-                  : 'bg-slate-800/90 hover:bg-slate-700 border-[#D9B45A]/35 text-[#D9B45A]'
-              }`}
-            >
-              <SlidersHorizontal className="w-3 h-3" />
-              <span>{t('ترتيب الشريط', 'Reorder')}</span>
-            </button>
-          ) : (
-            <div className="w-[20%] min-w-[64px] max-w-[82px] shrink-0" aria-hidden="true" />
-          )}
-
-          <div className="w-px shrink-0" aria-hidden="true" />
-          <div className="flex-1 flex items-center justify-center gap-1">
-            {Array.from({ length: dialWaveCount }, (_, waveIdx) => {
-              const isActive = waveIdx === activeDialWave;
-              return (
-                <button
-                  key={waveIdx}
-                  type="button"
-                  onClick={() => jumpDialToWave(waveIdx)}
-                  aria-current={isActive ? 'true' : undefined}
-                  aria-label={t(
-                    `مجموعة أدوات ${formatLocalizedDigits(waveIdx + 1, lang)} من ${formatLocalizedDigits(dialWaveCount, lang)}`,
-                    `Tool group ${waveIdx + 1} of ${dialWaveCount}`
-                  )}
-                  className="min-w-[32px] min-h-[32px] px-2 py-1 flex items-center justify-center rounded-lg cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
-                >
-                  <span
-                    className={`block h-[2.5px] rounded-full transition-all duration-200 ${
-                      isActive
-                        ? isLightSurface
-                          ? 'w-5 bg-[#1F3A6E]'
-                          : 'w-5 bg-[#D9B45A]'
-                        : 'w-2.5 bg-current opacity-25 hover:opacity-50'
-                    }`}
-                  />
-                </button>
-              );
-            })}
-          </div>
-          {onCustomize && <div className="w-16 shrink-0 hidden sm:block" aria-hidden="true" />}
+      {/* Centered Ultra-Slim Wave Group Indicator (Reorder lives in Settings & long-press) */}
+      {dialWaveCount > 1 && (
+        <div className="flex items-center justify-center gap-1 pb-1.5 -mt-0.5">
+          {Array.from({ length: dialWaveCount }, (_, waveIdx) => {
+            const isActive = waveIdx === activeDialWave;
+            return (
+              <button
+                key={waveIdx}
+                type="button"
+                onClick={() => jumpDialToWave(waveIdx)}
+                aria-current={isActive ? 'true' : undefined}
+                aria-label={t(
+                  `مجموعة أدوات ${formatLocalizedDigits(waveIdx + 1, lang)} من ${formatLocalizedDigits(dialWaveCount, lang)}`,
+                  `Tool group ${waveIdx + 1} of ${dialWaveCount}`
+                )}
+                className="px-1.5 py-1 flex items-center justify-center rounded-md cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+              >
+                <span
+                  className={`block h-[3px] rounded-full transition-all duration-200 ${
+                    isActive
+                      ? isLightSurface
+                        ? 'w-5 bg-[#1F3A6E]'
+                        : 'w-5 bg-[#D9B45A]'
+                      : 'w-2 bg-current opacity-25 hover:opacity-50'
+                  }`}
+                />
+              </button>
+            );
+          })}
         </div>
       )}
     </nav>

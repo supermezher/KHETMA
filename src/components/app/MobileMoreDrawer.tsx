@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   Award,
   BookOpen,
@@ -58,14 +58,52 @@ export const MobileMoreDrawer: React.FC<MobileMoreDrawerProps> = ({
 }) => {
   const { lang, toggleLang, t } = useLanguage();
   const mobileMoreDrawerRef = useRef<HTMLDivElement | null>(null);
+  const bottomNavRef = useRef<HTMLElement | null>(null);
+  const isBottomNavVisible = !isFullScreenReading && dockMode === 'hidden';
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const node = bottomNavRef.current;
+    const rootStyle = document.documentElement.style;
+    if (!isBottomNavVisible || !node) {
+      rootStyle.removeProperty('--bayan-bottom-nav-height');
+      return;
+    }
+
+    const updateNavHeight = () => {
+      const rect = node.getBoundingClientRect();
+      if (rect.height > 0) {
+        rootStyle.setProperty('--bayan-bottom-nav-height', `${Math.ceil(rect.height)}px`);
+      } else {
+        rootStyle.removeProperty('--bayan-bottom-nav-height');
+      }
+    };
+
+    updateNavHeight();
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(updateNavHeight);
+      observer.observe(node);
+    }
+    window.addEventListener('resize', updateNavHeight);
+    window.addEventListener('orientationchange', updateNavHeight);
+
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', updateNavHeight);
+      window.removeEventListener('orientationchange', updateNavHeight);
+      rootStyle.removeProperty('--bayan-bottom-nav-height');
+    };
+  }, [isBottomNavVisible]);
 
   useModalFocusTrap(isMobileMoreOpen, mobileMoreDrawerRef, () => onSetMobileMoreOpen(false));
 
   return (
     <>
       {/* Mobile Bottom Navigation Bar (Only active in protected studio/kids modes where Circular Dock is hidden) */}
-      {!isFullScreenReading && dockMode === 'hidden' && (
+      {isBottomNavVisible && (
         <nav
+          ref={bottomNavRef}
           aria-label={t('التنقل السفلي', 'Bottom navigation')}
           className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#FBF7EE]/95 dark:bg-[#0d121a]/95 border-t border-[#D9B45A]/25 dark:border-slate-800 backdrop-blur-xl shadow-2xl flex items-center justify-around px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] select-none"
         >
@@ -346,9 +384,14 @@ export const MobileMoreDrawer: React.FC<MobileMoreDrawerProps> = ({
             </div>
 
             <div className="pt-2 border-t border-[#D9B45A]/20 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-[#5C5549] dark:text-slate-400">
-              <span className="text-[11px]">
-                {t('وقف خيري لوجه الله تعالى', 'Charitable Sadaqah Jariyah project')}
-              </span>
+              <div className="flex flex-col gap-0.5 text-[11px]">
+                <span>
+                  {t('وقف خيري لوجه الله تعالى', 'Charitable Sadaqah Jariyah project')}
+                </span>
+                <span className="text-[#8A6418] dark:text-[#D9B45A] font-semibold">
+                  {t('تطوير: محمد مزهر', 'Developed by Mohammed Mezher')}
+                </span>
+              </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"

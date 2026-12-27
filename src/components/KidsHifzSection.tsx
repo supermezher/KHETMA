@@ -71,6 +71,13 @@ import {
 import { toArabicIndic } from './khatma/KhatmaRing';
 import { AudioLevelMeter } from './AudioLevelMeter';
 import { KidsSmartReviewCard } from './KidsSmartReviewCard';
+import { KidsRecitationResultCard } from './KidsRecitationResultCard';
+import { KidsFeedbackVoiceStudio } from './KidsFeedbackVoiceStudio';
+import { resolveKidRecitationTier } from '../utils/kidsRecitationFeedback';
+import {
+  cancelKidShortFeedbackAudio,
+  playKidShortFeedbackAudio,
+} from '../utils/kidsFeedbackAudioStore';
 import { formatLocalizedDigits, useLanguage } from '../utils/i18n';
 import { useModalFocusTrap } from '../utils/phase3Helpers';
 import {
@@ -264,6 +271,8 @@ export const KidsHifzSection: React.FC = () => {
   const [kidVoiceAccuracy, setKidVoiceAccuracy] = useState<number | null>(null);
   const [kidVoiceTranscript, setKidVoiceTranscript] = useState<string>('');
   const kidVoiceSessionRef = useRef<VoiceRecitationSessionHandle | null>(null);
+  const kidVoiceAccuracyRef = useRef<number | null>(null);
+  const hasPlayedShortFeedbackRef = useRef<boolean>(false);
   const kidSpeechContextRef = useRef<{
     surahNumber: number;
     ayahNumber: number;
@@ -852,6 +861,11 @@ export const KidsHifzSection: React.FC = () => {
   };
 
   const stopKidVoiceCheck = (clearProgress = false) => {
+    if (clearProgress) {
+      cancelKidShortFeedbackAudio();
+      kidVoiceAccuracyRef.current = null;
+      hasPlayedShortFeedbackRef.current = false;
+    }
     if (kidVoiceSessionRef.current) {
       const session = kidVoiceSessionRef.current;
       kidVoiceSessionRef.current = null;
@@ -1411,6 +1425,7 @@ export const KidsHifzSection: React.FC = () => {
 
   const handleRestartAyah = () => {
     if (!activeAyah) return;
+    cancelKidShortFeedbackAudio();
     stopRecitationSession(false);
     runTadreebCycle(activeAyah.numberInSurah, 1);
   };
@@ -1479,6 +1494,9 @@ export const KidsHifzSection: React.FC = () => {
     }
 
     stopRecitationSession(true);
+    cancelKidShortFeedbackAudio();
+    kidVoiceAccuracyRef.current = null;
+    hasPlayedShortFeedbackRef.current = false;
     setMicError(null);
     setAudioError(null);
     setStatusBanner(null);
@@ -1510,6 +1528,7 @@ export const KidsHifzSection: React.FC = () => {
         setKidVoiceMatchedSet(committedSet);
         const interimOnly = liveEval.matchedRawIndices.filter((idx) => !committedSet.has(idx));
         setKidVoiceInterimSet(new Set(interimOnly));
+        kidVoiceAccuracyRef.current = liveEval.accuracyPercent;
         setKidVoiceAccuracy(liveEval.accuracyPercent);
 
         const isSuccessThreshold =
@@ -1532,8 +1551,9 @@ export const KidsHifzSection: React.FC = () => {
           updateActiveProfile((p) => recordKidAyahCycle(p, ctx.surahNumber, ctx.ayahNumber, true));
           void syncActiveProfileProgressToRemote(updatedProf);
 
+          hasPlayedShortFeedbackRef.current = true;
           if (latestProf.soundEffectsEnabled) {
-            playKidEncouragementSound('star');
+            void playKidShortFeedbackAudio('mastered', isEnglish, { enabled: true });
           }
           setStatusBanner(
             tr(
@@ -1553,6 +1573,18 @@ export const KidsHifzSection: React.FC = () => {
         setIsKidSpeechDetected(false);
         setKidVoiceMediaStream(null);
         setKidVoiceInterimSet(new Set());
+
+        const finalAccuracy = kidVoiceAccuracyRef.current;
+        if (!hasPlayedShortFeedbackRef.current && finalAccuracy !== null) {
+          hasPlayedShortFeedbackRef.current = true;
+          const latestProf =
+            stateRef.current.profiles.find((p) => p.id === stateRef.current.activeProfileId) ||
+            stateRef.current.profiles[0];
+          if (latestProf.soundEffectsEnabled) {
+            const tier = resolveKidRecitationTier(finalAccuracy);
+            void playKidShortFeedbackAudio(tier, isEnglish, { enabled: true });
+          }
+        }
       },
     });
 
@@ -3744,6 +3776,8 @@ export const KidsHifzSection: React.FC = () => {
             </div>
           </div>
 
+          <KidsFeedbackVoiceStudio isEnglish={isEnglish} />
+
           {/* Supervisor Ayah Review & Approval */}
           <div className="rounded-2xl bg-[#FBF7EE] dark:bg-[#10161f] border border-[#D9B45A]/30 dark:border-slate-800 p-4 sm:p-6 space-y-4 flex flex-col">
             <div className="flex items-center justify-between gap-2">
@@ -4401,47 +4435,18 @@ export const KidsHifzSection: React.FC = () => {
             </div>
           )}
 
-          {/* Smart Voice Check Feedback Strip for Child */}
-          {(isKidVoiceChecking || kidVoiceAccuracy !== null) && (
-            <div className="rounded-2xl bg-white dark:bg-slate-950/85 border border-emerald-400 dark:border-emerald-500/35 px-4 py-3 text-xs sm:text-sm space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-2 tabular-nums">
-                <span className="font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
-                  <Sparkles className="w-4 h-4 text-[#8A6418] dark:text-[#D9B45A]" />
-                  <span>
-                    {isKidVoiceChecking
-                      ? isAnalyzingKidVoice
-                        ? t('جارٍ تحليل تلاوتك يا بطل…', 'Analyzing your recitation, champion…')
-                        : t('أنا أسمعك الآن يا بطل… اقرأ الآية بصوت جميل!', "I'm listening, champion… Recite clearly!")
-                      : t('نتيجة تسميعك الآن:', 'Your recitation result:')}
-                  </span>
-                </span>
-                <div className="flex items-center gap-2">
-                  {isKidVoiceChecking && (
-                    <AudioLevelMeter
-                      isActive={isKidVoiceChecking}
-                      mediaStream={kidVoiceMediaStream}
-                      isSpeechDetected={isKidSpeechDetected}
-                      activitySeed={kidVoiceTranscript.length}
-                      tone="gold"
-                    />
-                  )}
-                  {kidVoiceAccuracy !== null && (
-                    <span className="px-2.5 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-500/20 border border-emerald-400 dark:border-emerald-500/45 text-emerald-800 dark:text-emerald-200 font-bold">
-                      {t(`الدقة: ${toArabicIndic(kidVoiceAccuracy)}٪`, `Accuracy: ${kidVoiceAccuracy}%`)}
-                    </span>
-                  )}
-                </div>
-              </div>
-              {kidVoiceTranscript && (
-                <p className="text-xs text-[#4B4539] dark:text-slate-300 leading-relaxed">
-                  {t('سمعت منك:', 'Heard:')}{' '}
-                  <strong dir="rtl" lang="ar" className="text-[#1B1A17] dark:text-[#F6EFDD]">
-                    {kidVoiceTranscript}
-                  </strong>
-                </p>
-              )}
-            </div>
-          )}
+          {/* Child-Friendly Visual & Audio Smart Voice Check Feedback */}
+          <KidsRecitationResultCard
+            isEnglish={isEnglish}
+            isChecking={isKidVoiceChecking}
+            isAnalyzing={isAnalyzingKidVoice}
+            isSpeechDetected={isKidSpeechDetected}
+            mediaStream={kidVoiceMediaStream}
+            accuracyPercent={kidVoiceAccuracy}
+            transcript={kidVoiceTranscript}
+            onListenAyah={handleRestartAyah}
+            onRetryCheck={handleToggleKidVoiceTest}
+          />
 
           {/* Large Child-Friendly Bottom Controls */}
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 pt-2 border-t border-[#D9B45A]/20 dark:border-slate-800/80">

@@ -521,7 +521,7 @@ export function parseWordTajweed(
   return result;
 }
 
-function getRuleClass(rule?: TajweedRuleType): string {
+export function getRuleClass(rule?: TajweedRuleType): string {
   switch (rule) {
     case 'silent':
       return 'tajweed-silent';
@@ -550,6 +550,147 @@ function getRuleClass(rule?: TajweedRuleType): string {
     default:
       return '';
   }
+}
+
+const ZWJ = '\u200D';
+
+// Unicode Arabic base letters with Joining_Type = Dual_Joining (connect on BOTH right and left).
+const ARABIC_DUAL_JOINING = new Set([
+  'ب', 'ت', 'ث', 'ج', 'ح', 'خ',
+  'س', 'ش', 'ص', 'ض', 'ط', 'ظ',
+  'ع', 'غ', 'ف', 'ق', 'ك', 'ل',
+  'م', 'ن', 'ه', 'ي', 'ئ', 'ـ',
+  'ک', 'گ', 'پ', 'چ', 'ڤ', 'ێ', 'ې', 'ی', 'ٮ',
+]);
+
+// Unicode Arabic base letters with Joining_Type = Right_Joining (connect ONLY to preceding right letter).
+const ARABIC_RIGHT_JOINING = new Set([
+  'ا', 'أ', 'إ', 'آ', 'ٱ', 'ٲ', 'ٳ',
+  'د', 'ذ', 'ر', 'ز', 'و', 'ؤ', 'ة',
+  'ى', 'ژ', 'ە', 'ۃ', 'ۯ', 'ے',
+]);
+
+// Combining diacritics / Quranic marks (Joining_Type = Transparent) skipped when inspecting joining neighbors.
+const ARABIC_TRANSPARENT_RE =
+  /[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u08D3-\u08FF\u200C\u200D]/;
+
+function getLastBaseChar(text: string): string {
+  for (let i = text.length - 1; i >= 0; i--) {
+    const ch = text[i];
+    if (!ARABIC_TRANSPARENT_RE.test(ch)) return ch;
+  }
+  return '';
+}
+
+function getFirstBaseChar(text: string): string {
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (!ARABIC_TRANSPARENT_RE.test(ch)) return ch;
+  }
+  return '';
+}
+
+/**
+ * Returns true strictly when two adjacent Arabic token slices share an active cursive
+ * connection (left-joining base letter followed by right-joining base letter).
+ */
+export function shouldJoinArabicTokens(prevText: string, nextText: string): boolean {
+  const prevBase = getLastBaseChar(prevText);
+  const nextBase = getFirstBaseChar(nextText);
+  if (!prevBase || !nextBase) return false;
+  return (
+    ARABIC_DUAL_JOINING.has(prevBase) &&
+    (ARABIC_DUAL_JOINING.has(nextBase) || ARABIC_RIGHT_JOINING.has(nextBase))
+  );
+}
+
+/**
+ * Injects ZWJ (\u200D) on both sides of an inline Arabic span boundary strictly when
+ * the letters connect cursively, preventing iOS Safari / WebKit CoreText from breaking
+ * Arabic words across colored Tajweed <span> boundaries.
+ */
+export function buildSafariSafeTokenText(
+  tokens: readonly Pick<TajweedToken, 'text'>[],
+  index: number
+): string {
+  const current = tokens[index]?.text ?? '';
+  if (!current || tokens.length <= 1) return current;
+
+  const needsJoinRight =
+    index > 0 && shouldJoinArabicTokens(tokens[index - 1].text, current);
+  const needsJoinLeft =
+    index < tokens.length - 1 && shouldJoinArabicTokens(current, tokens[index + 1].text);
+
+  let result = current;
+  if (needsJoinRight && !result.startsWith(ZWJ)) {
+    result = ZWJ + result;
+  }
+  if (needsJoinLeft && !result.endsWith(ZWJ)) {
+    result = result + ZWJ;
+  }
+  return result;
+}
+
+/**
+ * Removes rendering-only Zero-Width Joiners so copied text, clicks, and search stay 100% pure Uthmani.
+ */
+export function stripZwj(text: string): string {
+  return text.replace(/\u200D/g, '');
+}
+
+/**
+ * React onCopy handler that strips rendering-only ZWJ characters from copied Quran text.
+ */
+export function copyTextWithoutZwjHandler(e: React.ClipboardEvent<HTMLElement>): void {
+  if (typeof window === 'undefined' || !e.clipboardData) return;
+  const rawSelection = window.getSelection()?.toString();
+  if (!rawSelection || !rawSelection.includes(ZWJ)) return;
+  e.preventDefault();
+  e.clipboardData.setData('text/plain', stripZwj(rawSelection));
+}
+
+/**
+ * Renders tokens inside a single Arabic word with WebKit/iOS Safari cursive joining intact.
+ * Adjacent tokens that share the exact same class & tooltip are coalesced into a single DOM node.
+ */
+export function renderSafariSafeWordTokens(
+  tokens: readonly TajweedToken[],
+  options: {
+    lang?: 'ar' | 'en';
+    getClassName?: (token: TajweedToken) => string | undefined;
+    getTooltip?: (token: TajweedToken) => string | undefined;
+  } = {}
+): React.ReactNode {
+  const lang = options.lang ?? 'ar';
+  const getClassName = options.getClassName ?? ((tok) => getRuleClass(tok.rule) || undefined);
+  const getTooltip =
+    options.getTooltip ?? ((tok) => (tok.rule ? getTajweedTokenTooltip(tok, lang) : undefined));
+
+  // Coalesce adjacent spans with identical visual style/tooltip to minimize DOM boundaries in WebKit.
+  const runs: Array<{ text: string; className?: string; tooltip?: string }> = [];
+  for (const tok of tokens) {
+    if (!tok.text) continue;
+    const className = getClassName(tok);
+    const tooltip = className ? getTooltip(tok) : undefined;
+    const prev = runs[runs.length - 1];
+    if (prev && prev.className === className && prev.tooltip === tooltip) {
+      prev.text += tok.text;
+    } else {
+      runs.push({ text: tok.text, className, tooltip });
+    }
+  }
+
+  return runs.map((run, idx) => {
+    const safeText = buildSafariSafeTokenText(runs, idx);
+    if (!run.className) {
+      return <React.Fragment key={idx}>{safeText}</React.Fragment>;
+    }
+    return (
+      <span key={idx} className={run.className} title={run.tooltip}>
+        {safeText}
+      </span>
+    );
+  });
 }
 
 /**
@@ -609,7 +750,7 @@ export function renderTajweedText(
   const hasWordClick = typeof onWordClick === 'function';
 
   return (
-    <span>
+    <span onCopy={copyTextWithoutZwjHandler}>
       {parsedWords.map((wordTokens, wIdx) => {
         const isCurrentActiveWord = activeWordIndex !== undefined && activeWordIndex === wIdx;
         const wholeWordText = wordTokens.map((t) => t.text).join('');
@@ -617,7 +758,7 @@ export function renderTajweedText(
         return (
           <React.Fragment key={wIdx}>
             <span
-              onClick={hasWordClick ? () => onWordClick(wholeWordText) : undefined}
+              onClick={hasWordClick ? () => onWordClick(stripZwj(wholeWordText)) : undefined}
               data-active-word={isCurrentActiveWord ? 'true' : undefined}
               className={`transition-colors duration-75 rounded px-0.5 ${
                 hasWordClick ? 'cursor-pointer ' : ''
@@ -629,22 +770,7 @@ export function renderTajweedText(
                   : ''
               }`}
             >
-              {wordTokens.map((token, tIdx) => {
-                const ruleClass = getRuleClass(token.rule);
-                if (!ruleClass) {
-                  return <React.Fragment key={tIdx}>{token.text}</React.Fragment>;
-                }
-
-                return (
-                  <span
-                    key={tIdx}
-                    className={ruleClass}
-                    title={getTajweedTokenTooltip(token, lang)}
-                  >
-                    {token.text}
-                  </span>
-                );
-              })}
+              {renderSafariSafeWordTokens(wordTokens, { lang })}
             </span>
             {wIdx < parsedWords.length - 1 && ' '}
           </React.Fragment>

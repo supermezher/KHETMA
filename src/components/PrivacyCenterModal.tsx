@@ -372,6 +372,27 @@ export const PrivacyCenterModal: React.FC<PrivacyCenterModalProps> = ({
                     : 'إشعارات الحلقة اختيارية ويمكن إيقافها في أي وقت. النسخ السحابي اختياري ومرتبط بحسابك فقط، ويمكنك حذفه من هنا بنقرة واحدة.'}
                 </p>
               </div>
+
+              <div className="p-3.5 rounded-xl bg-[#F4ECDA]/60 dark:bg-slate-900/60 border border-[#D9B45A]/30 flex items-center gap-3.5">
+                <img
+                  src="/assets/aistudio/_____872d76ca.webp"
+                  alt={isEnglish ? 'Bayan Quran official logo' : 'شعار تطبيق بيان القرآن الكريم'}
+                  width={64}
+                  height={64}
+                  className="w-16 h-16 rounded-2xl object-cover border border-[#D9B45A]/40 shadow-sm shrink-0 bg-[#07213a]"
+                  loading="lazy"
+                />
+                <div className="space-y-1 min-w-0">
+                  <h3 className="font-bold text-[#1B1A17] dark:text-[#F6EFDD]">
+                    {isEnglish ? 'About & Developer' : 'عن التطبيق والمطوّر'}
+                  </h3>
+                  <p className="text-[#4A4338] dark:text-slate-300">
+                    {isEnglish
+                      ? 'Bayan Quran is a free charitable Waqf project. Developed by Mohammed Mezher.'
+                      : 'تطبيق بيان مشروع وقفي خيري مجاني لوجه الله تعالى. تطوير: محمد مزهر.'}
+                  </p>
+                </div>
+              </div>
             </div>
           ) : (
             <div className="space-y-3">

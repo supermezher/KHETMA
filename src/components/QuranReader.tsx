@@ -10,7 +10,7 @@ import {
   WordSegment
 } from '../data/quranService';
 import { recordPageProgress } from '../data/faithAnalyticsService';
-import { getSpokenWordRawIndices } from '../utils/tajweedParser';
+import { copyTextWithoutZwjHandler, getSpokenWordRawIndices } from '../utils/tajweedParser';
 import { AyahSpan } from './reader/AyahSpan';
 import { resolveActiveWordIndex } from '../utils/kidsHifzStore';
 import { safeLocalStorage } from '../utils/safeStorage';
@@ -343,6 +343,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
 
   const dockSheetDialogRef = useRef<HTMLDivElement | null>(null);
   const quickActionDialogRef = useRef<HTMLDivElement | null>(null);
+  const statusStripRef = useRef<HTMLDivElement | null>(null);
   const quickJumpTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   useModalFocusTrap(activeDockSheet !== 'none', dockSheetDialogRef, () =>
@@ -849,6 +850,42 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
   const [isPausedAtAyah, setIsPausedAtAyah] = useState<boolean>(false);
   const [isAdvancingPageUi, setIsAdvancingPageUi] = useState<boolean>(false);
   const pausedAyahsHistory = useRef<Set<string>>(new Set());
+
+  const isStatusStripVisible =
+    !isChromeHidden &&
+    activeDockSheet === 'none' &&
+    !isAudioSheetOpen &&
+    !quickActionTarget &&
+    (Boolean(isPlayingAudio) || isAutoScrolling || Boolean(manualHighlight));
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const node = statusStripRef.current;
+    const rootStyle = document.documentElement.style;
+    if (!isStatusStripVisible || !node) {
+      rootStyle.setProperty('--bayan-status-strip-height', '0px');
+      return;
+    }
+
+    const updateStripHeight = () => {
+      const rect = node.getBoundingClientRect();
+      rootStyle.setProperty('--bayan-status-strip-height', `${Math.ceil(rect.height)}px`);
+    };
+
+    updateStripHeight();
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(updateStripHeight);
+      observer.observe(node);
+    }
+    window.addEventListener('resize', updateStripHeight);
+
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', updateStripHeight);
+      rootStyle.setProperty('--bayan-status-strip-height', '0px');
+    };
+  }, [isStatusStripVisible, isPlayingAudio, isAutoScrolling, manualHighlight]);
 
   const autoScrollSpeedRef = useRef<number>(autoScrollSpeed);
   autoScrollSpeedRef.current = autoScrollSpeed;
@@ -2085,7 +2122,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
       items.push(
         {
           id: 'kids',
-          label: t('تحفيظ الصغار', 'Kids'),
+          label: t('الصغار', 'Kids'),
           title: t('قسم تحفيظ الصغار والتلقين والنجوم', 'Kids Hifz & audio stars'),
           isActive: false,
           icon: <Sprout className={`w-4 h-4 ${isLightPaper ? 'text-[#1F3A6E]' : 'text-[#D9B45A]'}`} />,
@@ -2537,7 +2574,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
           className={`relative flex-1 overflow-y-auto overscroll-contain touch-pan-y select-text ${
             isChromeHidden
               ? 'h-full px-3.5 sm:px-10 pt-8 pb-24 max-w-4xl mx-auto w-full'
-              : 'pt-[5.6rem] pb-28 px-3.5 sm:px-8 lg:pt-6 lg:pb-28 lg:max-h-[78vh]'
+              : 'pt-[5.6rem] mushaf-scroll-bottom-pad px-3.5 sm:px-8 lg:pt-6 lg:max-h-[78vh]'
           }`}
         >
           {readerMode === 'page' ? (
@@ -2648,6 +2685,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                             <div
                               dir="rtl"
                               lang="ar"
+                              onCopy={copyTextWithoutZwjHandler}
                               className="text-right sm:text-justify font-quran select-text"
                               style={ruledLinesStyle}
                             >
@@ -2834,6 +2872,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                 <div
                   dir="rtl"
                   lang="ar"
+                  onCopy={copyTextWithoutZwjHandler}
                   className={`text-right sm:text-justify font-quran select-text ${isDualPage ? 'md:pl-6' : ''}`}
                   style={ruledLinesStyle}
                 >
@@ -2876,6 +2915,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                   <div
                     dir="rtl"
                     lang="ar"
+                    onCopy={copyTextWithoutZwjHandler}
                     className="text-right sm:text-justify font-quran select-text md:pr-6"
                     style={ruledLinesStyle}
                   >
@@ -2934,7 +2974,10 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
 
       {/* ===================== SLIM ACTIVE STATUS STRIP & MANUAL HIGHLIGHT BAR ABOVE GLASS DOCK ===================== */}
       {!isChromeHidden && activeDockSheet === 'none' && !isAudioSheetOpen && !quickActionTarget && (isPlayingAudio || isAutoScrolling || Boolean(manualHighlight)) && (
-        <div className="fixed bottom-[5.15rem] left-1/2 -translate-x-1/2 z-[39] w-[min(94vw,540px)] space-y-1.5 animate-in fade-in slide-in-from-bottom-2 duration-150">
+        <div
+          ref={statusStripRef}
+          className="fixed dock-above-strip left-1/2 -translate-x-1/2 z-[42] w-[min(94vw,540px)] space-y-1.5 animate-in fade-in slide-in-from-bottom-2 duration-150"
+        >
           {manualHighlight && (
             <div
               className={`px-3 py-1.5 rounded-2xl border backdrop-blur-xl flex items-center justify-between gap-2 text-[11px] font-semibold ${
@@ -3293,7 +3336,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
           icon: isPlayingAudio ? (
             <Pause className="w-4 h-4 fill-current" />
           ) : (
-            <Play className={`w-4 h-4 ${isLightPaper ? 'text-[#1F3A6E]' : 'text-[#D9B45A]'}`} />
+            <Play className="w-4 h-4 text-[#D9B45A] fill-[#D9B45A]/20" />
           ),
           onClick: () => {
             setActiveDockSheet('none');
@@ -3368,7 +3411,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
               role="dialog"
               aria-modal="true"
               aria-label={t('الانتقال السريع للصفحة والجزء', 'Quick jump to Page or Juz')}
-              className={`fixed bottom-[5.45rem] left-1/2 -translate-x-1/2 z-[45] w-[min(94vw,520px)] max-h-[70vh] overflow-y-auto rounded-3xl border backdrop-blur-xl p-4 space-y-3.5 animate-in fade-in slide-in-from-bottom-2 duration-150 ${glassSheetClasses}`}
+              className={`fixed dock-above-sheet left-1/2 -translate-x-1/2 z-[45] w-[min(94vw,520px)] overflow-y-auto rounded-3xl border backdrop-blur-xl p-4 space-y-3.5 animate-in fade-in slide-in-from-bottom-2 duration-150 ${glassSheetClasses}`}
             >
               <div className="flex items-center justify-between pb-2 border-b border-current/12">
                 <div
@@ -3506,7 +3549,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
               role="dialog"
               aria-modal="true"
               aria-label={t('المراجع وعلامات الوقف', 'Bookmarks & Resume')}
-              className={`fixed bottom-[5.45rem] left-1/2 -translate-x-1/2 z-[45] w-[min(94vw,520px)] max-h-[70vh] overflow-y-auto rounded-3xl border backdrop-blur-xl p-4 space-y-3.5 animate-in fade-in slide-in-from-bottom-2 duration-150 ${glassSheetClasses}`}
+              className={`fixed dock-above-sheet left-1/2 -translate-x-1/2 z-[45] w-[min(94vw,520px)] overflow-y-auto rounded-3xl border backdrop-blur-xl p-4 space-y-3.5 animate-in fade-in slide-in-from-bottom-2 duration-150 ${glassSheetClasses}`}
             >
               <div className="flex items-center justify-between pb-2 border-b border-current/12">
                 <div className="flex items-center gap-2 font-bold text-xs">
@@ -3650,7 +3693,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
               role="dialog"
               aria-modal="true"
               aria-label={t('إعدادات التمرير التلقائي', 'Auto-scroll settings')}
-              className={`fixed bottom-[5.45rem] left-1/2 -translate-x-1/2 z-[45] w-[min(94vw,520px)] rounded-3xl border backdrop-blur-xl p-4 space-y-3.5 animate-in fade-in slide-in-from-bottom-2 duration-150 ${glassSheetClasses}`}
+              className={`fixed dock-above-sheet left-1/2 -translate-x-1/2 z-[45] w-[min(94vw,520px)] overflow-y-auto rounded-3xl border backdrop-blur-xl p-4 space-y-3.5 animate-in fade-in slide-in-from-bottom-2 duration-150 ${glassSheetClasses}`}
             >
               <div className="flex items-center justify-between pb-2 border-b border-current/12 text-xs">
                 <div className="flex items-center gap-1.5 font-bold">
@@ -3928,7 +3971,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
               role="dialog"
               aria-modal="true"
               aria-label={t('المزيد وإعدادات المصحف', "More & Mus'haf Settings")}
-              className={`fixed bottom-[5.45rem] left-1/2 -translate-x-1/2 z-[45] w-[min(94vw,540px)] max-h-[75vh] overflow-y-auto rounded-3xl border backdrop-blur-xl p-4 space-y-4 animate-in fade-in slide-in-from-bottom-2 duration-150 ${glassSheetClasses}`}
+              className={`fixed dock-above-sheet left-1/2 -translate-x-1/2 z-[45] w-[min(94vw,540px)] overflow-y-auto rounded-3xl border backdrop-blur-xl p-4 space-y-4 animate-in fade-in slide-in-from-bottom-2 duration-150 ${glassSheetClasses}`}
             >
               <div className="flex items-center justify-between pb-2 border-b border-current/12">
                 <span className="font-bold text-sm font-kufi">
@@ -4348,6 +4391,19 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
                       <HardDriveDownload className={`w-4 h-4 shrink-0 ${isLightPaper ? 'text-[#1F3A6E]' : 'text-[#D9B45A]'}`} />
                       <span className="truncate">{t('مكتبة دون اتصال', 'Offline Library')}</span>
                     </button>
+                    {onCustomizeDock && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveDockSheet('none');
+                          onCustomizeDock();
+                        }}
+                        className="min-h-[42px] px-2.5 py-2 rounded-xl border border-current/15 hover:bg-current/5 font-semibold flex items-center gap-2 cursor-pointer text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D9B45A]"
+                      >
+                        <SlidersHorizontal className={`w-4 h-4 shrink-0 ${isLightPaper ? 'text-[#1F3A6E]' : 'text-[#D9B45A]'}`} />
+                        <span className="truncate">{t('ترتيب الشريط', 'Reorder Dock')}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -4380,7 +4436,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
             aria-modal="true"
             aria-label={t(`خيارات الآية ${quickActionTarget.ayah.numberInSurah}`, `Ayah ${quickActionTarget.ayah.numberInSurah} options`)}
             className={`fixed left-1/2 -translate-x-1/2 z-50 w-[min(94vw,460px)] p-3.5 rounded-3xl border backdrop-blur-xl space-y-3 animate-in fade-in slide-in-from-bottom-2 duration-150 ${glassSheetClasses} ${
-              isChromeHidden ? 'bottom-6' : 'bottom-[5.45rem]'
+              isChromeHidden ? 'bottom-6' : 'dock-above-sheet overflow-y-auto'
             }`}
           >
             <div className="flex items-center justify-between gap-2 pb-2 border-b border-current/12">

@@ -70,6 +70,11 @@
 .font-quran {
   font-family: var(--font-quran-active, 'Amiri Quran', 'Amiri', serif);
   line-height: 2.45;
+  letter-spacing: 0;
+  word-spacing: normal;
+  font-variant-ligatures: normal;
+  font-feature-settings: "kern" 1, "liga" 1, "clig" 1, "calt" 1, "mark" 1, "mkmk" 1;
+  text-rendering: optimizeLegibility;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
@@ -110,7 +115,29 @@
 }
 
 /* Standard Approved Tajweed Highlighting Classes (مصحف التجويد الملون القياسي) */
-/* NOTE: Never alter font-weight or use opacity < 1 on sub-word spans, so Arabic cursive ligatures remain 100% intact. */
+/* NOTE: Never alter font-weight, letter-spacing, padding, or opacity < 1 on sub-word spans, so Arabic cursive ligatures remain 100% intact across WebKit / iOS Safari. */
+.tajweed-ghunnah,
+.tajweed-ikhfa,
+.tajweed-idgham,
+.tajweed-iqlab,
+.tajweed-qalqalah,
+.tajweed-madd-wajib,
+.tajweed-madd-lazim,
+.tajweed-madd-arid,
+.tajweed-madd-tabeei,
+.tajweed-madd-badal,
+.tajweed-tafkheem,
+.tajweed-silent {
+  display: inline;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  font-weight: inherit;
+  font-style: inherit;
+  letter-spacing: 0;
+  font-variant-ligatures: normal;
+}
+
 .tajweed-ghunnah {
   color: #10b981; /* أخضر زمردي: الغنة المشددة (نّ، مّ) */
 }
@@ -343,3 +370,50 @@
     animation: none !important;
   }
 }
+
+/* Live-measured bottom bar clearance (updated by ResizeObserver in CircularGlassDock, MobileMoreDrawer, and QuranReader) */
+:root {
+  --bayan-dock-top: calc(5.75rem + env(safe-area-inset-bottom, 0px));
+  --bayan-bottom-nav-height: calc(4.25rem + env(safe-area-inset-bottom, 0px));
+  --bayan-status-strip-height: 0px;
+}
+
+.dock-above-strip {
+  bottom: calc(var(--bayan-dock-top) + 0.5rem);
+}
+
+.dock-above-sheet {
+  bottom: calc(var(--bayan-dock-top) + 0.65rem);
+  max-height: calc(100dvh - var(--bayan-dock-top) - 1.5rem);
+}
+
+.dock-above-toast {
+  bottom: calc(var(--bayan-dock-top) + var(--bayan-status-strip-height) + 0.75rem);
+}
+
+.mushaf-scroll-bottom-pad {
+  padding-bottom: calc(var(--bayan-dock-top) + var(--bayan-status-strip-height) + 1.75rem);
+}
+
+.audio-above-bottom-nav {
+  bottom: var(--bayan-bottom-nav-height);
+}
+
+.main-above-dock {
+  padding-bottom: calc(var(--bayan-dock-top) + 1.5rem);
+}
+
+.main-above-audio-nav {
+  padding-bottom: calc(var(--bayan-bottom-nav-height) + 5rem);
+}
+
+@media (min-width: 1024px) {
+  .audio-above-bottom-nav {
+    bottom: 0;
+  }
+
+  .main-above-audio-nav {
+    padding-bottom: 5rem;
+  }
+}
+

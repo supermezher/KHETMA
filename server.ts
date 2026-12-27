@@ -1464,7 +1464,7 @@ export async function startServer() {
   // ---------------------------------------------------------------------------
   if (!isProduction) {
     const hmrEnabled = process.env.DISABLE_HMR !== 'true';
-    const vitePromise = createViteServer({
+    const vite = await createViteServer({
       server: {
         middlewareMode: true,
         hmr: hmrEnabled,
@@ -1476,7 +1476,6 @@ export async function startServer() {
     if (!hmrEnabled) {
       app.get('/@vite/client', async (_req, res, next) => {
         try {
-          const vite = await vitePromise;
           const result = await vite.transformRequest('/@vite/client');
           if (result && typeof result.code === 'string') {
             const safeCode = result.code.replace(
@@ -1494,14 +1493,7 @@ export async function startServer() {
       });
     }
 
-    app.use(async (req, res, next) => {
-      try {
-        const vite = await vitePromise;
-        vite.middlewares(req, res, next);
-      } catch (err) {
-        next(err);
-      }
-    });
+    app.use(vite.middlewares);
   } else {
     app.use(express.static(path.resolve(process.cwd(), 'dist')));
     app.get('*', (_req, res) => {
@@ -1541,5 +1533,10 @@ const isEntrypoint =
   path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 
 if (isEntrypoint) {
-  startServer();
+  startServer().catch((err) => {
+    logServerEvent('error', 'server.startup_error', {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    process.exit(1);
+  });
 }

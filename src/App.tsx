@@ -732,11 +732,11 @@ function AppContent() {
           reader.isFullScreenReading
             ? 'p-0 max-w-full m-0'
             : activeView === 'mushaf'
-            ? 'p-0 lg:max-w-7xl lg:px-5 lg:py-4 lg:pb-24'
+            ? 'p-0 lg:max-w-7xl lg:px-5 lg:py-4 lg:pb-32'
             : dockMode === 'navigation'
-            ? 'max-w-7xl p-3 sm:p-5 pb-28'
+            ? 'max-w-7xl p-3 sm:p-5 main-above-dock'
             : reader.isAudioBarVisible
-            ? 'max-w-7xl p-3 sm:p-5 pb-32 md:pb-24 lg:pb-20'
+            ? 'max-w-7xl p-3 sm:p-5 main-above-audio-nav'
             : 'max-w-7xl p-3 sm:p-5 pb-24 lg:pb-12'
         }`}
       >
@@ -1091,6 +1091,21 @@ function AppContent() {
             </Suspense>
           </LazySectionBoundary>
         )}
+
+        {!reader.isFullScreenReading && (
+          <footer
+            aria-label={t('معلومات التطبيق والمطور', 'App and developer information')}
+            className={`mt-6 px-4 pt-4 border-t border-[#D9B45A]/20 dark:border-slate-800/80 text-center text-[11px] sm:text-xs text-[#5C5549] dark:text-slate-400 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 ${
+              activeView === 'mushaf' ? 'pb-24 lg:pb-2' : 'pb-2'
+            }`}
+          >
+            <span>{t('بيان — وقف خيري لوجه الله تعالى', 'Bayan — Charitable Waqf Project')}</span>
+            <span aria-hidden="true" className="text-[#D9B45A]/70">·</span>
+            <span className="font-semibold text-[#1B1A17] dark:text-[#E9E3D3]">
+              {t('تطوير: محمد مزهر', 'Developed by Mohammed Mezher')}
+            </span>
+          </footer>
+        )}
       </main>
 
       {/* Persistent Floating Audio Player Bar */}
@@ -1191,9 +1206,7 @@ function AppContent() {
             icon: reader.isPlayingAudio ? (
               <Pause className="w-4 h-4 fill-current" />
             ) : (
-              <Play
-                className={`w-4 h-4 ${isLightAppTheme ? 'text-[#1F3A6E]' : 'text-[#D9B45A]'}`}
-              />
+              <Play className="w-4 h-4 text-[#D9B45A] fill-[#D9B45A]/20" />
             ),
             onClick: () => {
               const next = !reader.isPlayingAudio;

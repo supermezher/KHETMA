@@ -15,7 +15,13 @@ import { RECITERS_LIST, Reciter, getAyahAudioUrl } from '../data/reciters';
 import { SURAHS_LIST, getSurahDisplayName } from '../data/quranMetadata';
 import { normalizeArabicText } from '../utils/arabicNormalize';
 import { safeLocalStorage } from '../utils/safeStorage';
-import { alignUthmaniWithTajweed, getTajweedTokenTooltip, TajweedRuleType } from '../utils/tajweedParser';
+import {
+  alignUthmaniWithTajweed,
+  copyTextWithoutZwjHandler,
+  getTajweedTokenTooltip,
+  renderSafariSafeWordTokens,
+  TajweedRuleType,
+} from '../utils/tajweedParser';
 import { formatLocalizedDigits, useLanguage } from '../utils/i18n';
 import { handleTabListKeyNavigation } from '../utils/phase9Helpers';
 import { TAJWEED_ENCYCLOPEDIA_TABS } from '../utils/phase10Helpers';
@@ -1289,6 +1295,7 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
                         <p
                           dir="rtl"
                           lang="ar"
+                          onCopy={copyTextWithoutZwjHandler}
                           className="font-quran text-2xl sm:text-3xl leading-[2.5] text-center text-[#1B1A17] dark:text-slate-100"
                         >
                           {ex.words.map((wordTokens, wIdx) => {
@@ -1319,40 +1326,30 @@ export const TajweedEncyclopedia: React.FC<TajweedEncyclopediaProps> = ({
                                       : 'hover:bg-[#EFE6D1] dark:hover:bg-slate-800/70'
                                   }`}
                                 >
-                                  {wordTokens.map((tok, tIdx) => {
-                                    const matchesCurrentRule =
-                                      tok.rule && selectedRule.ruleTypes.includes(tok.rule);
-
-                                    if (!tok.rule) {
-                                      return (
-                                        <span
-                                          key={tIdx}
-                                          className={
-                                            isolateRuleColors ? 'text-[#9A8F7D] dark:text-slate-500' : undefined
-                                          }
-                                        >
-                                          {tok.text}
-                                        </span>
-                                      );
-                                    }
-
-                                    if (isolateRuleColors && !matchesCurrentRule) {
-                                      return (
-                                        <span key={tIdx} className="text-[#9A8F7D] dark:text-slate-500">
-                                          {tok.text}
-                                        </span>
-                                      );
-                                    }
-
-                                    return (
-                                      <span
-                                        key={tIdx}
-                                        className={RULE_CLASS_MAP[tok.rule] || ''}
-                                        title={getTajweedTokenTooltip(tok, lang)}
-                                      >
-                                        {tok.text}
-                                      </span>
-                                    );
+                                  {renderSafariSafeWordTokens(wordTokens, {
+                                    lang,
+                                    getClassName: (tok) => {
+                                      const matchesCurrentRule =
+                                        tok.rule && selectedRule.ruleTypes.includes(tok.rule);
+                                      if (!tok.rule) {
+                                        return isolateRuleColors
+                                          ? 'text-[#9A8F7D] dark:text-slate-500'
+                                          : undefined;
+                                      }
+                                      if (isolateRuleColors && !matchesCurrentRule) {
+                                        return 'text-[#9A8F7D] dark:text-slate-500';
+                                      }
+                                      return RULE_CLASS_MAP[tok.rule] || undefined;
+                                    },
+                                    getTooltip: (tok) => {
+                                      if (!tok.rule) return undefined;
+                                      const matchesCurrentRule =
+                                        selectedRule.ruleTypes.includes(tok.rule);
+                                      if (isolateRuleColors && !matchesCurrentRule) {
+                                        return undefined;
+                                      }
+                                      return getTajweedTokenTooltip(tok, lang);
+                                    },
                                   })}
                                 </button>
                                 {wIdx < ex.words.length - 1 && ' '}

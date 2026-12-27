@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { TAJWEED_RULES, TAJWEED_QUIZ } from '../data/tajweedRules';
 import {
   TANZIL_RULE_MAP,
   alignUthmaniWithTajweed,
+  buildSafariSafeTokenText,
+  renderSafariSafeWordTokens,
+  renderTajweedText,
+  shouldJoinArabicTokens,
   splitArabicGraphemeClusters,
+  stripZwj,
 } from '../utils/tajweedParser';
 
 describe('Tajweed alignment & Uthmani script fidelity', () => {
@@ -100,3 +106,64 @@ describe('Tajweed alignment & Uthmani script fidelity', () => {
     }
   });
 });
+
+describe('iOS Safari / WebKit Tajweed cursive joining (ZWJ)', () => {
+  it('identifies joining boundaries accurately while skipping combining diacritics', () => {
+    expect(shouldJoinArabicTokens('مِ', 'مّ')).toBe(true); // dual -> dual
+    expect(shouldJoinArabicTokens('مّ', 'ا')).toBe(true); // dual -> right
+    expect(shouldJoinArabicTokens('يُ', 'نف')).toBe(true); // diacritic transparent
+    expect(shouldJoinArabicTokens('ل', 'صَّ')).toBe(true); // dual -> dual
+    expect(shouldJoinArabicTokens('ٱ', 'ل')).toBe(false); // right -> dual
+    expect(shouldJoinArabicTokens('و', 'نَ')).toBe(false); // right -> dual
+    expect(shouldJoinArabicTokens('ر', 'ح')).toBe(false); // right -> dual
+    expect(shouldJoinArabicTokens('لْ', 'ءَا')).toBe(false); // dual -> non-joining hamza
+  });
+
+  it('injects ZWJ on both sides strictly at joining boundaries and never on single-token words', () => {
+    expect(buildSafariSafeTokenText([{ text: 'ٱللَّهُ' }], 0)).toBe('ٱللَّهُ');
+
+    const mimma = [{ text: 'وَمِ' }, { text: 'مّ' }, { text: 'َا' }];
+    // و is right-joining so وَمِ ends with dual-joining مِ; مّ is dual-joining; َا starts with right-joining ا
+    expect(buildSafariSafeTokenText(mimma, 0)).toBe('وَمِ\u200D');
+    expect(buildSafariSafeTokenText(mimma, 1)).toBe('\u200Dمّ\u200D');
+    expect(buildSafariSafeTokenText(mimma, 2)).toBe('\u200Dَا');
+
+    // Alif wasl (right-joining) followed by lam (dual-joining) must NOT get ZWJ
+    const allah = [{ text: 'ٱ' }, { text: 'ل' }, { text: 'صَّ' }];
+    expect(buildSafariSafeTokenText(allah, 0)).toBe('ٱ');
+    expect(buildSafariSafeTokenText(allah, 1)).toBe('ل\u200D');
+    expect(buildSafariSafeTokenText(allah, 2)).toBe('\u200Dصَّ');
+  });
+
+  it('strips ZWJ cleanly to restore pure Uthmani text', () => {
+    expect(stripZwj('وَمِ\u200Dمّ\u200D\u200Dَا')).toBe('وَمِمَّا');
+  });
+
+  it('coalesces adjacent runs with identical class & tooltip and keeps ZWJ strictly at span boundaries', () => {
+    const html = renderToStaticMarkup(
+      renderSafariSafeWordTokens([
+        { text: 'وَمِ' },
+        { text: 'مّ', rule: 'ghunnah', tooltip: 'غنة' },
+        { text: 'َ', rule: 'ghunnah', tooltip: 'غنة' },
+        { text: 'ا' },
+      ])
+    );
+
+    expect(html).toContain('<span class="tajweed-ghunnah" title="غنة">\u200Dمَّ\u200D</span>');
+    expect(html).toContain('وَمِ\u200D');
+    expect(html).toContain('\u200Dا');
+    // Plain runs should not be wrapped in extra spans
+    expect((html.match(/<span /g) ?? []).length).toBe(1);
+    expect(stripZwj(html.replace(/<[^>]+>/g, ''))).toBe('وَمِمَّا');
+  });
+
+  it('preserves pure Uthmani text across renderTajweedText after stripping ZWJ', () => {
+    const uthmani = 'وَمِمَّا رَزَقْنَٰهُمْ يُنفِقُونَ';
+    const tajweed = 'وَمِ[g[مّ]َا رَزَ[q:15[قْ]نَ[n[ـٰ]هُمْ يُ[f:16[نف]ِق[p[ُو]نَ';
+    const html = renderToStaticMarkup(renderTajweedText(uthmani, true, undefined, undefined, tajweed, 'ar'));
+    expect(html).toContain('\u200D');
+    const plain = stripZwj(html.replace(/<[^>]+>/g, ''));
+    expect(plain).toBe(uthmani);
+  });
+});
+
