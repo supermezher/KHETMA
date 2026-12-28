@@ -262,8 +262,8 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
     const offscreen = document.createElement('canvas');
 
     QRCode.toCanvas(offscreen, url, {
-      width: 140,
-      margin: 1,
+      width: 512,
+      margin: 2,
       errorCorrectionLevel: 'M',
       color: {
         dark: '#0f172a',
@@ -498,7 +498,7 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
 
       // 4. Layout Vertical Zones (Header bottom -> Footer top)
       const headerBottomY = pillY + pillH + Math.round(34 * scale);
-      const qrBoxSize = showQr && qrCanvasRef.current ? Math.round((aspectRatio === 'landscape' ? 116 : 124) * scale) : 0;
+      const qrBoxSize = showQr && qrCanvasRef.current ? Math.round((aspectRatio === 'landscape' ? 148 : 162) * scale) : 0;
       const footerReserve = Math.max(Math.round(118 * scale), qrBoxSize + Math.round(54 * scale));
       const footerTopY = height - innerPad - footerReserve;
 
@@ -681,7 +681,9 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
         ctx.lineWidth = Math.max(1, 1.5 * scale);
         ctx.stroke();
 
-        const qrInnerMargin = Math.round(8 * scale);
+        const qrInnerMargin = Math.round(6 * scale);
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
         ctx.drawImage(
           qrCanvasRef.current,
           qrX + qrInnerMargin,
@@ -689,6 +691,7 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
           qrBoxSize - qrInnerMargin * 2,
           qrBoxSize - qrInnerMargin * 2
         );
+        ctx.restore();
 
         // Micro caption next to QR on left side
         ctx.textAlign = 'left';

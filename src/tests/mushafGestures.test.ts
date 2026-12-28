@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   appendUniquePageItem,
+  clampAutoScrollDeltaSeconds,
   clampAutoScrollSpeed,
   clampCircularMomentumSlots,
   clampMushafFontSize,
@@ -15,6 +16,8 @@ import {
   computeTrimmedPageStream,
   formatArabicSpeedLabel,
   getArabicJuzLabel,
+  isTouchManualDrag,
+  isWithinProgrammaticScrollTolerance,
   resolveAutoScrollEndAction,
   resolveAutoScrollStateOnAudioChange,
   resolveAyahSelectionTarget,
@@ -22,8 +25,10 @@ import {
   resolveReciteStartTarget,
   resolveReciterFollowBehavior,
   resolveRtlPageSwipeDelta,
+  resolveScrollEndStopReason,
   resolveVisiblePageFromOffsets,
   shouldJumpMushafPageForAyah,
+  shouldPauseAtAyahBand,
   shouldToggleImmersiveTap,
   stepAutoScrollSpeed,
   wrapCircularIndex,
@@ -634,5 +639,69 @@ describe('mushafGestures helpers', () => {
       playbackRate: 1,
     });
     expect(step30fps.nextPreciseTop).toBeGreaterThan(step1x.nextPreciseTop * 1.01);
+  });
+
+  it('guards auto-scroll against quick taps, iOS settling events, dropped frames, missed ayah pauses, and failed preloads', () => {
+    // Quick taps below 10px never interrupt auto-scroll; intentional drags do
+    expect(isTouchManualDrag(3, 4, 10)).toBe(false);
+    expect(isTouchManualDrag(0, 9.5, 10)).toBe(false);
+    expect(isTouchManualDrag(0, 10, 10)).toBe(true);
+    expect(isTouchManualDrag(8, 8, 10)).toBe(true);
+
+    // Clamps slow frames smoothly instead of dropping them
+    expect(clampAutoScrollDeltaSeconds(-0.1)).toBe(0);
+    expect(clampAutoScrollDeltaSeconds(0.016)).toBeCloseTo(0.016, 4);
+    expect(clampAutoScrollDeltaSeconds(0.35)).toBe(0.1);
+
+    // Tolerates delayed WebKit/iOS Safari programmatic scroll events within 140ms / 12px
+    expect(isWithinProgrammaticScrollTolerance(80, 9)).toBe(true);
+    expect(isWithinProgrammaticScrollTolerance(150, 9)).toBe(false);
+    expect(isWithinProgrammaticScrollTolerance(40, 20)).toBe(false);
+
+    // Detects ayah-end band hit AND fast-speed crossing between frames
+    expect(shouldPauseAtAyahBand(405, 400, 420, 18)).toBe(true);
+    expect(shouldPauseAtAyahBand(350, 400, 445, 18)).toBe(true);
+    expect(shouldPauseAtAyahBand(350, 400, 370, 18)).toBe(false);
+
+    // Resolves clear stop reasons instead of silent stalls
+    expect(
+      resolveScrollEndStopReason({
+        readerMode: 'page',
+        currentPage: 10,
+        currentSurah: 2,
+        autoAdvancePage: true,
+        failedPreloadPage: 11,
+      })
+    ).toBe('offline-preload-failed');
+
+    expect(
+      resolveScrollEndStopReason({
+        readerMode: 'page',
+        currentPage: 604,
+        currentSurah: 114,
+        autoAdvancePage: true,
+        failedPreloadPage: null,
+      })
+    ).toBe('end-of-mushaf');
+
+    expect(
+      resolveScrollEndStopReason({
+        readerMode: 'page',
+        currentPage: 10,
+        currentSurah: 2,
+        autoAdvancePage: false,
+        failedPreloadPage: null,
+      })
+    ).toBe('manual-page-end');
+
+    expect(
+      resolveScrollEndStopReason({
+        readerMode: 'surah',
+        currentPage: 50,
+        currentSurah: 2,
+        autoAdvancePage: false,
+        failedPreloadPage: null,
+      })
+    ).toBe('end-of-surah');
   });
 });

@@ -15,6 +15,7 @@ import QRCode from 'qrcode';
 import { SURAHS_LIST, getSurahFullTitle } from '../data/quranMetadata';
 import { useLanguage } from '../utils/i18n';
 import { useModalFocusTrap } from '../utils/phase3Helpers';
+import { buildCircleInviteShareUrl } from '../utils/kidsCircleInviteBuilder';
 import {
   type KidsCertificateInput,
   type KidsCertificateMode,
@@ -113,12 +114,12 @@ export const KidsCertificateModal: React.FC<KidsCertificateModalProps> = ({
         ? window.location.origin
         : 'https://bayan-quran.app';
     if (data?.circleCode) {
-      return `${origin}/?circle=${encodeURIComponent(data.circleCode)}`;
+      return buildCircleInviteShareUrl(origin, data.circleCode);
     }
     return origin;
   }, [data?.circleCode]);
 
-  // Generate QR canvas whenever modal opens or target link changes
+  // Generate high-res QR canvas whenever modal opens or target link changes
   useEffect(() => {
     if (!isOpen || !data || !includeQr) {
       qrCanvasRef.current = null;
@@ -127,8 +128,8 @@ export const KidsCertificateModal: React.FC<KidsCertificateModalProps> = ({
     let cancelled = false;
     const offscreen = document.createElement('canvas');
     QRCode.toCanvas(offscreen, shareUrl, {
-      width: 140,
-      margin: 1,
+      width: 512,
+      margin: 2,
       errorCorrectionLevel: 'M',
       color: { dark: '#0f172a', light: '#ffffff' },
     })

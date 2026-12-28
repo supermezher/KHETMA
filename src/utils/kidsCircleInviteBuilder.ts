@@ -301,7 +301,10 @@ export function renderCircleInviteCanvas(
   ctx.stroke();
 
   if (options.qrCanvas) {
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
     ctx.drawImage(options.qrCanvas, qrCardX + 24, qrCardY + 24, qrBoxSize, qrBoxSize);
+    ctx.restore();
   } else {
     ctx.fillStyle = '#6B6251';
     ctx.font = '600 24px "Noto Kufi Arabic", sans-serif';

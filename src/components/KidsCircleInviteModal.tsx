@@ -101,8 +101,8 @@ export const KidsCircleInviteModal: React.FC<KidsCircleInviteModalProps> = ({
       qrCanvas,
       inviteUrl,
       {
-        width: 360,
-        margin: 1,
+        width: 512,
+        margin: 3,
         errorCorrectionLevel: 'M',
         color: {
           dark: '#10161f',

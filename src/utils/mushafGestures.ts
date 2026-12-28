@@ -501,6 +501,86 @@ export function resolveAutoScrollEndAction(input: AutoScrollEndInput): AutoScrol
   return { action: 'stop' };
 }
 
+export type AutoScrollNoticeReason =
+  | 'offline-preload-failed'
+  | 'end-of-mushaf'
+  | 'end-of-surah'
+  | 'manual-page-end';
+
+export function resolveScrollEndStopReason(input: {
+  readerMode: 'page' | 'surah';
+  currentPage: number;
+  currentSurah: number;
+  autoAdvancePage: boolean;
+  failedPreloadPage: number | null;
+}): AutoScrollNoticeReason {
+  if (input.readerMode === 'page' && input.autoAdvancePage && input.failedPreloadPage !== null) {
+    return 'offline-preload-failed';
+  }
+  if (input.readerMode === 'page') {
+    if (!input.autoAdvancePage) return 'manual-page-end';
+    if (input.currentPage >= 604) return 'end-of-mushaf';
+    return 'manual-page-end';
+  }
+  if (input.currentSurah >= 114) return 'end-of-mushaf';
+  return 'end-of-surah';
+}
+
+/**
+ * Distinguishes an intentional finger drag/scroll from a quick tap on the Mushaf surface.
+ */
+export function isTouchManualDrag(dx: number, dy: number, thresholdPx = 10): boolean {
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return false;
+  return Math.hypot(dx, dy) >= thresholdPx;
+}
+
+/**
+ * Clamps frame delta so brief GC pauses or low-FPS frames advance smoothly instead of stalling.
+ */
+export function clampAutoScrollDeltaSeconds(elapsedSeconds: number, maxDt = 0.1): number {
+  if (!Number.isFinite(elapsedSeconds) || elapsedSeconds <= 0) return 0;
+  return Math.min(maxDt, elapsedSeconds);
+}
+
+/**
+ * Generous tolerance window for WebKit/iOS Safari delayed programmatic scrollTop events
+ * and integer-pixel rounding so normal auto-scroll never falsely triggers manual override.
+ */
+export function isWithinProgrammaticScrollTolerance(
+  elapsedSinceWriteMs: number,
+  scrollDiffPx: number,
+  maxWindowMs = 140,
+  maxDiffPx = 12
+): boolean {
+  if (!Number.isFinite(elapsedSinceWriteMs) || !Number.isFinite(scrollDiffPx)) return false;
+  return elapsedSinceWriteMs >= 0 && elapsedSinceWriteMs < maxWindowMs && scrollDiffPx <= maxDiffPx;
+}
+
+/**
+ * Detects when an ayah's bottom edge is inside or crossed past the reading focal line
+ * between frames, preventing missed pauses at high speeds or variable refresh rates.
+ */
+export function shouldPauseAtAyahBand(
+  rectBottom: number,
+  focalLine: number,
+  prevRectBottom?: number | null,
+  bandPx = 18
+): boolean {
+  if (!Number.isFinite(rectBottom) || !Number.isFinite(focalLine)) return false;
+  if (rectBottom >= focalLine - bandPx && rectBottom <= focalLine + bandPx) {
+    return true;
+  }
+  if (
+    typeof prevRectBottom === 'number' &&
+    Number.isFinite(prevRectBottom) &&
+    prevRectBottom > focalLine + bandPx &&
+    rectBottom < focalLine - bandPx
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function appendUniquePageItem<T extends { pageNumber: number }>(stream: T[], nextItem: T): T[] {
   if (stream.some((item) => item.pageNumber === nextItem.pageNumber)) {
     return stream;

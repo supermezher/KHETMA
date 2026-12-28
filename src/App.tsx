@@ -142,6 +142,10 @@ function AppContent() {
       if (tab && VALID_ACTIVE_VIEWS.has(tab)) {
         return tab;
       }
+      const circleDigits = params.get('circle')?.replace(/[^0-9]/g, '') || '';
+      if (circleDigits.length === 6) {
+        return 'kids';
+      }
     }
     return 'mushaf';
   });

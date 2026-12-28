@@ -608,13 +608,16 @@ export function renderKidsCertificateCanvas(
     const footerY = height - innerPad - 58;
     const hasQr = Boolean(options.qrCanvas);
     if (hasQr && options.qrCanvas) {
-      const qrSize = 86;
-      const qrX = isEn ? width - innerPad - qrSize - 26 : innerPad + 26;
-      const qrY = height - innerPad - qrSize - 16;
+      const qrSize = 118;
+      const qrX = isEn ? width - innerPad - qrSize - 22 : innerPad + 22;
+      const qrY = height - innerPad - qrSize - 12;
       traceRoundedRect(ctx, qrX, qrY, qrSize, qrSize, 10);
       ctx.fillStyle = '#FFFFFF';
       ctx.fill();
-      ctx.drawImage(options.qrCanvas, qrX + 5, qrY + 5, qrSize - 10, qrSize - 10);
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(options.qrCanvas, qrX + 4, qrY + 4, qrSize - 8, qrSize - 8);
+      ctx.restore();
     }
 
     // Center Brand + Serial
@@ -885,15 +888,18 @@ export function renderKidsCertificateCanvas(
   drawDecorativeDivider(ctx, cx, footerBaseY - 48, 220, palette.borderInner);
 
   if (options.qrCanvas) {
-    const qrSize = 104;
-    const qrX = isEn ? width - innerPad - qrSize - 42 : innerPad + 42;
-    const qrY = height - innerPad - qrSize - 26;
+    const qrSize = 148;
+    const qrX = isEn ? width - innerPad - qrSize - 36 : innerPad + 36;
+    const qrY = height - innerPad - qrSize - 20;
     traceRoundedRect(ctx, qrX, qrY, qrSize, qrSize, 12);
     ctx.fillStyle = '#FFFFFF';
     ctx.fill();
-    ctx.drawImage(options.qrCanvas, qrX + 6, qrY + 6, qrSize - 12, qrSize - 12);
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(options.qrCanvas, qrX + 5, qrY + 5, qrSize - 10, qrSize - 10);
+    ctx.restore();
 
-    const textAnchorX = isEn ? innerPad + 42 : width - innerPad - 42;
+    const textAnchorX = isEn ? innerPad + 36 : width - innerPad - 36;
     ctx.textAlign = isEn ? 'left' : 'right';
     ctx.font = '700 22px "Cairo", sans-serif';
     ctx.fillStyle = palette.accentGold;
@@ -901,18 +907,18 @@ export function renderKidsCertificateCanvas(
       options.supervisorName?.trim() ||
         (isEn ? 'Bayan · Digital Qur’an Waqf' : 'تطبيق بيان · مصحف وقف رقمي'),
       textAnchorX,
-      qrY + 28
+      qrY + 38
     );
     ctx.font = '500 18px "Cairo", sans-serif';
     ctx.fillStyle = palette.textSecondary;
     ctx.fillText(
       isEn ? 'Scan to join or follow progress' : 'امسح الرمز لمتابعة التطبيق أو الانضمام',
       textAnchorX,
-      qrY + 60
+      qrY + 80
     );
     ctx.font = '500 15px "Cairo", sans-serif';
     ctx.fillStyle = palette.textMuted;
-    ctx.fillText(`${serial}  ·  ${dateLabel}`, textAnchorX, qrY + 88);
+    ctx.fillText(`${serial}  ·  ${dateLabel}`, textAnchorX, qrY + 116);
   } else {
     ctx.textAlign = 'center';
     ctx.font = '700 22px "Cairo", sans-serif';
