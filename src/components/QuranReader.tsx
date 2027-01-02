@@ -1012,7 +1012,9 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
   const programmaticSmoothScrollUntilRef = useRef<number>(0);
   const reciteButtonSyncPendingRef = useRef<boolean>(false);
   const isTouchActive = useRef<boolean>(false);
+  const lastTouchEventAtRef = useRef<number>(0);
   const isManualOverrideRef = useRef<boolean>(false);
+  const preloadWaitStartAtRef = useRef<number | null>(null);
   const isEngineActive = isAutoScrolling || (Boolean(isPlayingAudio) && isSmartScrollActive);
   useWakeLock(isEngineActive && !isAutoScrollPaused);
   const isEngineActiveRef = useRef<boolean>(isEngineActive);
@@ -1095,13 +1097,15 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
     };
   }, [clearSpeedHoldTimers]);
 
-  // Pause timers cleanly when app goes to background or phone screen locks
+  // Pause timers cleanly when app goes to background or phone screen locks, and recover from swallowed touch/visibility events in Brave PWA
   useEffect(() => {
-    if (typeof document === 'undefined') return;
-    const handleVisibilityChange = () => {
-      const hidden = document.visibilityState !== 'visible';
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    const syncVisibility = () => {
+      const hidden = document.visibilityState === 'hidden';
       isTabHiddenRef.current = hidden;
       if (hidden) {
+        isTouchActive.current = false;
+        didManualDragRef.current = false;
         if (pauseAyahTimeoutRef.current) {
           clearTimeout(pauseAyahTimeoutRef.current);
           pauseAyahTimeoutRef.current = null;
@@ -1123,8 +1127,56 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
         prevAyahBottomsRef.current.clear();
       }
     };
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+
+    const clearStuckTouch = () => {
+      if (isTouchActive.current) {
+        isTouchActive.current = false;
+        didManualDragRef.current = false;
+        swipeStartRef.current = null;
+        pinchStartRef.current = null;
+      }
+    };
+
+    const handleWindowTouchEnd = (ev: TouchEvent) => {
+      if (ev.touches.length === 0) {
+        clearStuckTouch();
+      }
+    };
+
+    const handleWindowBlur = () => {
+      clearStuckTouch();
+    };
+
+    const handleWindowFocusOrShow = () => {
+      isTabHiddenRef.current = document.visibilityState === 'hidden';
+      clearStuckTouch();
+      if (containerRef.current) {
+        const top = containerRef.current.scrollTop;
+        preciseScrollTop.current = top;
+        lastProgrammaticScrollTopRef.current = top;
+      }
+    };
+
+    syncVisibility();
+    document.addEventListener('visibilitychange', syncVisibility);
+    window.addEventListener('focus', handleWindowFocusOrShow);
+    window.addEventListener('pageshow', handleWindowFocusOrShow);
+    window.addEventListener('blur', handleWindowBlur);
+    window.addEventListener('touchend', handleWindowTouchEnd, { passive: true });
+    window.addEventListener('touchcancel', clearStuckTouch, { passive: true });
+    window.addEventListener('pointerup', clearStuckTouch, { passive: true });
+    window.addEventListener('pointercancel', clearStuckTouch, { passive: true });
+
+    return () => {
+      document.removeEventListener('visibilitychange', syncVisibility);
+      window.removeEventListener('focus', handleWindowFocusOrShow);
+      window.removeEventListener('pageshow', handleWindowFocusOrShow);
+      window.removeEventListener('blur', handleWindowBlur);
+      window.removeEventListener('touchend', handleWindowTouchEnd);
+      window.removeEventListener('touchcancel', clearStuckTouch);
+      window.removeEventListener('pointerup', clearStuckTouch);
+      window.removeEventListener('pointercancel', clearStuckTouch);
+    };
   }, [setAdvancingPageUiSafe]);
 
   useEffect(() => {
@@ -1278,6 +1330,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
   // Touch handlers: Pinch-to-Zoom + RTL Swipe Page Turn + Drag-threshold Auto-Scroll Override
   const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
     isTouchActive.current = true;
+    lastTouchEventAtRef.current = Date.now();
     didManualDragRef.current = false;
 
     if (e.touches.length === 2) {
@@ -1306,6 +1359,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
 
   const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
     isTouchActive.current = true;
+    lastTouchEventAtRef.current = Date.now();
 
     if (e.touches.length === 2 && pinchStartRef.current) {
       programmaticSmoothScrollUntilRef.current = 0;
@@ -1411,7 +1465,7 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
     const elapsedSinceWrite = performance.now() - lastProgrammaticWriteAtRef.current;
     const isProgrammaticSubpixelSettling =
       !isTouchActive.current &&
-      isWithinProgrammaticScrollTolerance(elapsedSinceWrite, scrollDiff, 140, 12);
+      isWithinProgrammaticScrollTolerance(elapsedSinceWrite, scrollDiff, 220, 14);
 
     if (isProgrammaticSubpixelSettling) {
       lastProgrammaticScrollTopRef.current = currentTop;
@@ -1565,7 +1619,8 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
     if (!isEngineActive || isAutoScrollPaused) return;
 
     let animId: number;
-    let lastTime = performance.now();
+    let lastTime: number | null = null;
+    preloadWaitStartAtRef.current = null;
 
     if (containerRef.current) {
       const top = containerRef.current.scrollTop;
@@ -1669,13 +1724,33 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
 
     const scrollLoop = (now: number) => {
       const container = containerRef.current;
-      if (!container) return;
+      if (!container) {
+        // Re-schedule safely instead of letting the animation loop die on transient layout remounts
+        animId = requestAnimationFrame(scrollLoop);
+        return;
+      }
 
+      // Unified rAF clock (avoidsBrave timing-farbling mismatches with performance.now())
+      if (lastTime === null) {
+        lastTime = now;
+      }
       const rawElapsed = (now - lastTime) / 1000;
-      lastTime = now;
+      if (now > lastTime) {
+        lastTime = now;
+      }
+
+      // Safety release if OS/PWA shell swallowed touchend/touchcancel for > 12s
+      if (isTouchActive.current && lastTouchEventAtRef.current > 0 && Date.now() - lastTouchEventAtRef.current > 12000) {
+        isTouchActive.current = false;
+        didManualDragRef.current = false;
+      }
+
+      const isCurrentlyHidden =
+        typeof document !== 'undefined' && document.visibilityState === 'hidden';
+      isTabHiddenRef.current = isCurrentlyHidden;
 
       if (
-        isTabHiddenRef.current ||
+        isCurrentlyHidden ||
         isTouchActive.current ||
         isManualOverrideRef.current ||
         isPausedAtAyahRef.current
@@ -1740,11 +1815,9 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
           }
         }
       } else if (isAutoScrollingRef.current) {
-        const elapsed = clampAutoScrollDeltaSeconds(rawElapsed, 0.1);
-        if (elapsed <= 0) {
-          animId = requestAnimationFrame(scrollLoop);
-          return;
-        }
+        // Under Brave timing coarsening/farbling, equal timestamps still advance smoothly at 1/60s instead of freezing
+        const elapsed =
+          rawElapsed > 0 ? clampAutoScrollDeltaSeconds(rawElapsed, 0.1) : 1 / 60;
 
         if (isLoadingPageRef.current || isAdvancingPageRef.current) {
           preciseScrollTop.current = container.scrollTop;
@@ -1761,18 +1834,35 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
           autoAdvancePageRef.current &&
           lastLoadedPageNum < 604;
 
+        const handlePreloadWaitGuard = () => {
+          if (failedPreloadPageRef.current !== null) {
+            preloadWaitStartAtRef.current = null;
+            setAdvancingPageUiSafe(false);
+            setIsAutoScrolling(false);
+            showAutoScrollNotice('offline-preload-failed', failedPreloadPageRef.current);
+            return false;
+          }
+          const nowMs = Date.now();
+          if (preloadWaitStartAtRef.current === null) {
+            preloadWaitStartAtRef.current = nowMs;
+          } else if (nowMs - preloadWaitStartAtRef.current >= 12000) {
+            preloadWaitStartAtRef.current = null;
+            setAdvancingPageUiSafe(false);
+            setIsAutoScrolling(false);
+            showAutoScrollNotice('offline-preload-failed', lastLoadedPageNum + 1);
+            return false;
+          }
+          setAdvancingPageUiSafe(true);
+          return true;
+        };
+
         if (maxScroll <= 8) {
           if (hasMorePagesToStream) {
-            if (failedPreloadPageRef.current !== null) {
-              setAdvancingPageUiSafe(false);
-              setIsAutoScrolling(false);
-              showAutoScrollNotice('offline-preload-failed', failedPreloadPageRef.current);
-              return;
-            }
-            setAdvancingPageUiSafe(true);
+            if (!handlePreloadWaitGuard()) return;
             animId = requestAnimationFrame(scrollLoop);
             return;
           }
+          preloadWaitStartAtRef.current = null;
           if (shortPageStartTimeRef.current === null) {
             shortPageStartTimeRef.current = now;
           }
@@ -1800,21 +1890,18 @@ export const QuranReader: React.FC<QuranReaderProps> = ({
           lastProgrammaticScrollTopRef.current = container.scrollTop;
           syncVisibleStreamPage(true);
           if (hasMorePagesToStream) {
-            if (failedPreloadPageRef.current !== null) {
-              setAdvancingPageUiSafe(false);
-              setIsAutoScrolling(false);
-              showAutoScrollNotice('offline-preload-failed', failedPreloadPageRef.current);
-              return;
-            }
-            setAdvancingPageUiSafe(true);
+            if (!handlePreloadWaitGuard()) return;
             animId = requestAnimationFrame(scrollLoop);
             return;
           }
+          preloadWaitStartAtRef.current = null;
           const shouldContinue = triggerEndDecision(650);
           if (!shouldContinue) return;
           animId = requestAnimationFrame(scrollLoop);
           return;
         }
+
+        preloadWaitStartAtRef.current = null;
 
         // Read pause-at-ayah-end measurements BEFORE writing scrollTop (zero read-after-write thrashing),
         // throttled to ~20Hz and restricted to visible/nearby pages with edge-crossing detection.
