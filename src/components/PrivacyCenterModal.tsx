@@ -10,8 +10,7 @@ import {
   UserMinus,
   X,
 } from 'lucide-react';
-import { auth } from '../firebase';
-import { deleteUserBackupFromCloud } from '../data/firestoreCloudSync';
+import { useFirebaseAuth } from './FirebaseProvider';
 import { deleteKidCircleDataApi } from '../data/kidsCircleApiService';
 import { useLanguage } from '../utils/i18n';
 import { useModalFocusTrap } from '../utils/phase3Helpers';
@@ -69,7 +68,7 @@ export const PrivacyCenterModal: React.FC<PrivacyCenterModalProps> = ({
   const [busyAction, setBusyAction] = useState<ConfirmAction>(null);
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
-  const signedInUser = auth.currentUser;
+  const { user: signedInUser } = useFirebaseAuth();
 
   useModalFocusTrap(isOpen, dialogRef, onClose);
 
@@ -202,6 +201,7 @@ export const PrivacyCenterModal: React.FC<PrivacyCenterModalProps> = ({
     setBusyAction('delete-cloud-backup');
     setFeedback(null);
     try {
+      const { deleteUserBackupFromCloud } = await import('../data/firestoreCloudSync');
       await deleteUserBackupFromCloud(signedInUser.uid);
       setConfirmAction(null);
       setFeedback({

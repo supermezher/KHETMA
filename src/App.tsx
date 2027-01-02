@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -32,10 +32,7 @@ import type { JournalNote } from './components/QuranJournal';
 import { QuranReader } from './components/QuranReader';
 import type { JournalNotePayload } from './components/TadabburModal';
 import { AppHeader } from './components/app/AppHeader';
-import { PrivacyCenterModal } from './components/PrivacyCenterModal';
-import { FirstRunOnboardingModal } from './components/FirstRunOnboardingModal';
 import { TodayPathCard } from './components/TodayPathCard';
-import { DockCustomizeModal } from './components/app/DockCustomizeModal';
 import {
   LazySectionBoundary,
   SectionLoadingFallback,
@@ -103,6 +100,15 @@ const TajweedLegendModal = lazy(() =>
 );
 const KhatmaPlannerModal = lazy(() =>
   import('./components/KhatmaPlannerModal').then((m) => ({ default: m.KhatmaPlannerModal }))
+);
+const PrivacyCenterModal = lazy(() =>
+  import('./components/PrivacyCenterModal').then((m) => ({ default: m.PrivacyCenterModal }))
+);
+const DockCustomizeModal = lazy(() =>
+  import('./components/app/DockCustomizeModal').then((m) => ({ default: m.DockCustomizeModal }))
+);
+const FirstRunOnboardingModal = lazy(() =>
+  import('./components/FirstRunOnboardingModal').then((m) => ({ default: m.FirstRunOnboardingModal }))
 );
 
 const MemorizationMode = lazy(() =>
@@ -1420,43 +1426,55 @@ function AppContent() {
         </div>
       )}
 
-      <DockCustomizeModal
-        isOpen={isDockCustomizeOpen}
-        items={navigationDockItems}
-        onUpdateOrder={handleUpdateDockOrder}
-        onClose={() => setIsDockCustomizeOpen(false)}
-      />
+      {isDockCustomizeOpen && (
+        <Suspense fallback={null}>
+          <DockCustomizeModal
+            isOpen={isDockCustomizeOpen}
+            items={navigationDockItems}
+            onUpdateOrder={handleUpdateDockOrder}
+            onClose={() => setIsDockCustomizeOpen(false)}
+          />
+        </Suspense>
+      )}
 
-      <PrivacyCenterModal
-        isOpen={isPrivacyCenterOpen}
-        onClose={() => setIsPrivacyCenterOpen(false)}
-        onLocalDataCleared={() => {
-          setJournalNotes([]);
-          window.location.reload();
-        }}
-      />
+      {isPrivacyCenterOpen && (
+        <Suspense fallback={null}>
+          <PrivacyCenterModal
+            isOpen={isPrivacyCenterOpen}
+            onClose={() => setIsPrivacyCenterOpen(false)}
+            onLocalDataCleared={() => {
+              setJournalNotes([]);
+              window.location.reload();
+            }}
+          />
+        </Suspense>
+      )}
 
-      <FirstRunOnboardingModal
-        isOpen={isOnboardingOpen}
-        appTheme={appTheme}
-        riwayah={riwayah}
-        selectedReciter={selectedReciter}
-        onSelectTheme={(nextTheme) => {
-          setAppTheme(nextTheme);
-          saveAppTheme(nextTheme);
-        }}
-        onChangeRiwayah={handleChangeRiwayah}
-        onSelectReciter={(r) => setSelectedReciter(r)}
-        onComplete={(goal) => {
-          markOnboardingCompleted({ goal });
-          setIsOnboardingOpen(false);
-          setActiveView(goal);
-        }}
-        onSkip={() => {
-          markOnboardingCompleted({ skipped: true });
-          setIsOnboardingOpen(false);
-        }}
-      />
+      {isOnboardingOpen && (
+        <Suspense fallback={null}>
+          <FirstRunOnboardingModal
+            isOpen={isOnboardingOpen}
+            appTheme={appTheme}
+            riwayah={riwayah}
+            selectedReciter={selectedReciter}
+            onSelectTheme={(nextTheme) => {
+              setAppTheme(nextTheme);
+              saveAppTheme(nextTheme);
+            }}
+            onChangeRiwayah={handleChangeRiwayah}
+            onSelectReciter={(r) => setSelectedReciter(r)}
+            onComplete={(goal) => {
+              markOnboardingCompleted({ goal });
+              setIsOnboardingOpen(false);
+              setActiveView(goal);
+            }}
+            onSkip={() => {
+              markOnboardingCompleted({ skipped: true });
+              setIsOnboardingOpen(false);
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

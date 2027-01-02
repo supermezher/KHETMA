@@ -1,7 +1,34 @@
-import React, { Component, createContext, ErrorInfo, ReactNode, useContext, useEffect, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
-import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
+import { Component, createContext, ErrorInfo, ReactNode, useContext, useEffect, useState } from 'react';
+import type { User } from 'firebase/auth';
+import { safeLocalStorage } from '../utils/safeStorage';
+
+const SESSION_HINT_KEY = 'bayan_fb_session_hint';
+
+type FirebaseRuntime = {
+  firebaseMod: typeof import('../firebase');
+  authMod: typeof import('firebase/auth');
+  firestoreMod: typeof import('firebase/firestore');
+};
+
+let firebaseRuntimePromise: Promise<FirebaseRuntime> | null = null;
+
+function loadFirebaseRuntime(): Promise<FirebaseRuntime> {
+  if (!firebaseRuntimePromise) {
+    firebaseRuntimePromise = Promise.all([
+      import('../firebase'),
+      import('firebase/auth'),
+      import('firebase/firestore'),
+    ]).then(([firebaseMod, authMod, firestoreMod]) => ({
+      firebaseMod,
+      authMod,
+      firestoreMod,
+    })).catch((err) => {
+      firebaseRuntimePromise = null;
+      throw err;
+    });
+  }
+  return firebaseRuntimePromise;
+}
 
 interface FirebaseAuthContextValue {
   user: User | null;
@@ -29,10 +56,13 @@ function sanitizeUid(uid: string): string {
   return uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
 }
 
-async function syncSignedInUserProfile(user: User): Promise<void> {
+async function syncSignedInUserProfile(user: User, runtime: FirebaseRuntime): Promise<void> {
   if (!user.emailVerified) return;
   const uid = sanitizeUid(user.uid);
   if (!uid) return;
+
+  const { db, handleFirestoreError, OperationType } = runtime.firebaseMod;
+  const { doc, getDoc, serverTimestamp, setDoc, updateDoc } = runtime.firestoreMod;
 
   const displayName = (user.displayName || user.email?.split('@')[0] || 'مستخدم بيان').trim().slice(0, 80);
   const publicRef = doc(db, 'users', uid);
@@ -92,25 +122,72 @@ export const FirebaseProvider: React.FC<{ children: ReactNode }> = ({ children }
   const [authError, setAuthError] = useState<string | null>(null);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
-      setUser(nextUser);
-      setAuthReady(true);
-      if (nextUser) {
-        void syncSignedInUserProfile(nextUser).catch((err) => {
-          console.error('[FirebaseProvider] Profile sync error:', err);
+    let cancelled = false;
+    let unsubscribe: (() => void) | null = null;
+    let idleHandle: number | null = null;
+    let timerHandle: ReturnType<typeof setTimeout> | null = null;
+
+    const attachAuthListener = () => {
+      if (cancelled) return;
+      void loadFirebaseRuntime()
+        .then((runtime) => {
+          if (cancelled) return;
+          unsubscribe = runtime.authMod.onAuthStateChanged(runtime.firebaseMod.auth, (nextUser) => {
+            if (cancelled) return;
+            setUser(nextUser);
+            setAuthReady(true);
+            safeLocalStorage.setItem(SESSION_HINT_KEY, nextUser ? '1' : '0');
+            if (nextUser) {
+              void syncSignedInUserProfile(nextUser, runtime).catch((err) => {
+                console.error('[FirebaseProvider] Profile sync error:', err);
+              });
+            }
+          });
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setAuthReady(true);
+          }
         });
+    };
+
+    // Returning signed-in users restore their session immediately;
+    // first-time/anonymous readers defer Firebase SDK download until browser idle.
+    const hasSessionHint = safeLocalStorage.getItem(SESSION_HINT_KEY) === '1';
+    if (hasSessionHint) {
+      attachAuthListener();
+    } else if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+      idleHandle = (window as unknown as {
+        requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => number;
+      }).requestIdleCallback(attachAuthListener, { timeout: 3000 });
+    } else {
+      timerHandle = setTimeout(attachAuthListener, 2200);
+    }
+
+    return () => {
+      cancelled = true;
+      if (unsubscribe) unsubscribe();
+      if (idleHandle !== null && typeof window !== 'undefined' && 'cancelIdleCallback' in window) {
+        (window as unknown as { cancelIdleCallback: (id: number) => void }).cancelIdleCallback(idleHandle);
       }
-    });
-    return () => unsubscribe();
+      if (timerHandle !== null) clearTimeout(timerHandle);
+    };
   }, []);
 
   const signInWithGoogle = async (): Promise<User | null> => {
     setAuthError(null);
     setIsSigningIn(true);
     try {
-      const cred = await signInWithPopup(auth, googleProvider);
+      const runtime = await loadFirebaseRuntime();
+      const cred = await runtime.authMod.signInWithPopup(
+        runtime.firebaseMod.auth,
+        runtime.firebaseMod.googleProvider
+      );
       if (cred.user) {
-        await syncSignedInUserProfile(cred.user);
+        safeLocalStorage.setItem(SESSION_HINT_KEY, '1');
+        setUser(cred.user);
+        setAuthReady(true);
+        await syncSignedInUserProfile(cred.user, runtime);
       }
       return cred.user;
     } catch (err: unknown) {
@@ -131,7 +208,9 @@ export const FirebaseProvider: React.FC<{ children: ReactNode }> = ({ children }
   const signOutUser = async (): Promise<void> => {
     setAuthError(null);
     try {
-      await signOut(auth);
+      const runtime = await loadFirebaseRuntime();
+      await runtime.authMod.signOut(runtime.firebaseMod.auth);
+      safeLocalStorage.setItem(SESSION_HINT_KEY, '0');
     } catch {
       setAuthError('تعذر تسجيل الخروج حالياً.');
     }

@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFirebaseAuth } from '../components/FirebaseProvider';
-import { saveUserBackupToCloud } from '../data/firestoreCloudSync';
 import { BOOKMARKS_UPDATED_EVENT } from '../utils/bookmarksStore';
 import { formatLocalizedDigits, useLanguage } from '../utils/i18n';
 import { KhatmaPlan, PERSONAL_KHATMA_EVENT } from '../utils/personalKhatma';
@@ -81,6 +80,7 @@ export function useAutoCloudBackup(personalKhatmaPlan: KhatmaPlan | null) {
       autoSyncDirtyRef.current = false;
       autoSyncInFlightRef.current = true;
       try {
+        const { saveUserBackupToCloud } = await import('../data/firestoreCloudSync');
         const summary = await saveUserBackupToCloud(cloudUser.uid, buildUserBackupPayload());
         setLastAutoCloudSyncAt(summary.exportedAt || new Date().toISOString());
       } catch {
